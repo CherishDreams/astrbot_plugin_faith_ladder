@@ -108,7 +108,7 @@ class TestItemQuantityValidation:
 
     async def test_give_items_rejects_non_positive(self, service):
         await service.db.upsert_player("g1", "u1", "Alice")
-        ok, _ = await service.give_items("g1", "Alice", [("铁剑", -5)])
+        ok, _, _ = await service.give_items("g1", "Alice", [("铁剑", -5)])
         assert ok is False
         assert await service.db.get_player_items("g1", "u1") == []
 
@@ -829,7 +829,7 @@ class TestGiveItemsValidation:
     async def test_empty_base_name_rejected(self, db):
         await db.upsert_player("g1", "u1", "Alice")
         svc = LadderService(db)
-        ok, msg = await svc.give_items("g1", "u1", [("(B)", 1)])
+        ok, msg, _ = await svc.give_items("g1", "u1", [("(B)", 1)])
         assert ok is False
         assert await db.get_player_items("g1", "u1") == []
 

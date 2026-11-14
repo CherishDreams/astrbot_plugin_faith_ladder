@@ -426,16 +426,25 @@ def format_score_result(
     return "\n".join(lines)
 
 
-def format_inventory(player_name: str, items: list) -> str:
+def format_inventory(player_name: str, items: list, capacity: Optional[int] = None) -> str:
     """Format player inventory display.
     items: [{"item_name": str, "grade": str|None, "quantity": int}, ...]
+    capacity: 容量上限（道具种类数）；None 或 <= 0 时不显示容量行，输出与旧版逐字一致。
     """
     from astrbot_plugin_faith_ladder.item_utils import format_item_display
 
-    if not items:
-        return f"═══ 储物空间 ═══\n玩家: {player_name}\n\n储物空间满满当当，嘻～"
+    # 历史数据可能早已超过上限（上限被调小过）：如实显示"已超出"，
+    # 这类玩家只是暂时无法收纳新种类，并不清退已有道具。
+    capacity_line = []
+    if capacity is not None and capacity > 0:
+        over = "（已超出）" if len(items) > capacity else ""
+        capacity_line = [f"容量: {len(items)}/{capacity}{over}"]
 
-    lines = [f"═══ 储物空间 ═══", f"玩家: {player_name}", ""]
+    if not items:
+        body = "\n".join([f"═══ 储物空间 ═══", f"玩家: {player_name}"] + capacity_line)
+        return f"{body}\n\n储物空间满满当当，嘻～"
+
+    lines = [f"═══ 储物空间 ═══", f"玩家: {player_name}"] + capacity_line + [""]
     for i, item in enumerate(items, 1):
         display = format_item_display(item["item_name"], item["grade"], item["quantity"])
         lines.append(f"{i}. {display}")

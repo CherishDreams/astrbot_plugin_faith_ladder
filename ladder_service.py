@@ -696,6 +696,7 @@ class LadderService:
 
                     # Add items (count occurrences of each (base_name, grade) pair)
                     item_details = []
+                    item_rejected = []
                     if items:
                         from collections import Counter
                         # 解析每个道具的基础名和等级，按 (base_name, grade) 分组计数
@@ -704,11 +705,21 @@ class LadderService:
                             base_name, grade = parse_item_full_name(raw)
                             parsed_items.append((base_name, grade))
                         item_counts = Counter(parsed_items)
+                        capacity = self.inventory_capacity()
                         for (base_name, grade), qty in item_counts.items():
-                            await self.db.add_item(group_id, player.player_id, base_name, qty, grade=grade)
-                            item_details.append(format_item_display(base_name, grade, qty))
+                            added = await self.db.add_item_capped(
+                                group_id, player.player_id, base_name, qty,
+                                capacity=capacity, grade=grade,
+                            )
+                            if added:
+                                item_details.append(format_item_display(base_name, grade, qty))
+                            else:
+                                item_rejected.append(
+                                    format_item_display(base_name, grade, qty)
+                                )
 
-                    if updated or item_details:
+                    # 全是被拒道具时也要留一行：否则玩家看不到"为什么没收到"
+                    if updated or item_details or item_rejected:
                         success_count += 1
                         parts = []
                         if ladder_delta != 0 or pilgrimage_delta != 0:
@@ -717,6 +728,12 @@ class LadderService:
                             parts.append(f"登神之路{ladder_str}, 觐见之梯{pilgrimage_str}")
                         if item_details:
                             parts.append(f"道具: {', '.join(item_details)}")
+                        if item_rejected:
+                            # 积分照常写入：容量只影响道具，不该让整块结算失败
+                            parts.append(
+                                f"储物空间已满（上限 {capacity} 种），未放入: "
+                                f"{', '.join(item_rejected)}"
+                            )
                         success_details.append(f"  {name}: {', '.join(parts)}")
 
         except Exception as e:
@@ -734,31 +751,83 @@ class LadderService:
 
     # === 储物空间 ===
 
+    # 储物空间容量兜底（种；未注入配置读取器、或配置值坏掉时使用）。
+    # 实际值由 inventory_capacity 决定，0 表示不限制。
+    INVENTORY_CAPACITY = 50
+
+    def inventory_capacity(self) -> int:
+        """当前储物空间容量（道具种类数）。0 = 不限制。
+
+        配置读不到或类型不对时回落内置默认值：容量判定绝不能因为一个坏配置
+        变成"谁都不能再加道具"（负数）或异常抛出。
+        """
+        try:
+            return max(0, int(cfg_get(self._config(), "inventory_capacity")))
+        except (TypeError, ValueError):
+            return self.INVENTORY_CAPACITY
+
+    async def inventory_has_room(self, group_id: str, player_id: str,
+                                 item_name: str, grade: Optional[str] = None) -> bool:
+        """判断这件道具能否放进该玩家的储物空间（已有同种一律可以）。
+
+        只用于**给玩家看的事前预检**（赠送发送方）；真正的写入仍由 DB 的
+        add_item_capped 判定，预检与写入之间库存可能变化。
+        """
+        capacity = self.inventory_capacity()
+        if capacity <= 0:
+            return True
+        species, exists = await self.db.inventory_state(group_id, player_id, item_name, grade)
+        return exists or species < capacity
+
     async def get_inventory_text(self, group_id: str, player_name: str) -> Optional[str]:
         """查询玩家储物空间。返回格式化文本，玩家不存在返回 None。"""
         player = await self.db.get_player_by_name(group_id, player_name)
         if not player:
             return None
         items = await self.db.get_player_items(group_id, player.player_id)
-        return format_inventory(player_name, items)
+        return format_inventory(
+            player_name, items, capacity=self.inventory_capacity()
+        )
 
-    async def give_items(self, group_id: str, player_name: str, items: List[Tuple[str, int]]) -> Tuple[bool, str]:
-        """赐予道具。items: [(道具名（可能含等级）, 数量), ...]，数量必须为正。"""
+    async def give_items(self, group_id: str, player_name: str, items: List[Tuple[str, int]]) -> Tuple[bool, str, List[str]]:
+        """赐予道具。items: [(道具名（可能含等级）, 数量), ...]，数量必须为正。
+
+        返回 (成功, 消息, 因储物空间已满而未放入的道具展示串)。
+        满了只拦「新增一种」：已持有的同种道具照常叠加（见 add_item_capped）。
+        """
         player = await self.db.get_player_by_name(group_id, player_name)
         if not player:
-            return False, PLAYER_NOT_FOUND.format(name=player_name)
+            return False, PLAYER_NOT_FOUND.format(name=player_name), []
         if any(quantity <= 0 for _, quantity in items):
-            return False, "数量必须为正整数"
+            return False, "数量必须为正整数", []
         # 形如「(B)」的输入会解析出空基础名，落库后是一个没有名字的道具
         if any(not (parse_item_full_name(raw)[0] or "").strip() for raw, _ in items):
-            return False, "道具名不能为空"
+            return False, "道具名不能为空", []
+        capacity = self.inventory_capacity()
         details = []
+        rejected = []
         for raw_name, quantity in items:
             base_name, grade = parse_item_full_name(raw_name)
-            await self.db.add_item(group_id, player.player_id, base_name, quantity, grade=grade)
-            details.append(format_item_display(base_name, grade, quantity))
+            added = await self.db.add_item_capped(
+                group_id, player.player_id, base_name, quantity,
+                capacity=capacity, grade=grade,
+            )
+            if added:
+                details.append(format_item_display(base_name, grade, quantity))
+            else:
+                rejected.append(format_item_display(base_name, grade, quantity))
         await self.db.commit()
-        return True, f"已赐予 {player_name}: {', '.join(details)}"
+
+        msg_parts = []
+        if details:
+            msg_parts.append(f"已赐予 {player_name}: {', '.join(details)}")
+        if rejected:
+            msg_parts.append(
+                f"储物空间已满（上限 {capacity} 种），以下道具未放入: {', '.join(rejected)}"
+            )
+        if not msg_parts:
+            return False, "未能放入任何道具。", rejected
+        return bool(details), "\n".join(msg_parts), rejected
 
     async def take_items(self, group_id: str, player_name: str, items: List[Tuple[str, Optional[int]]]) -> Tuple[bool, str]:
         """收回道具。items: [(道具名（可能含等级）, 数量或None), ...]。None=全部收回。
@@ -960,12 +1029,27 @@ class LadderService:
 
     async def receive_item(
         self, group_id: str, player_id: str, player_name: str,
-        item_name: str, quantity: int, grade: Optional[str] = None
+        item_name: str, quantity: int, grade: Optional[str] = None,
+        capped: bool = False
     ) -> Tuple[bool, str]:
-        """接收道具（接收方接受时调用）。数量必须为正，否则不落库。"""
+        """接收道具（接收方接受时调用）。数量必须为正，否则不落库。
+
+        capped=False（默认）**不受储物空间容量限制**——所有退回路径（超时退回、
+        拒绝退回、接受失败退回、并发落库失败退还）都走这个默认值，否则道具会在
+        「已经扣了但退不回去」的路径上凭空消失。
+        capped=True 时才按容量判定，供玩家主动接受赠送使用。
+        """
         if quantity <= 0:
             return False, "数量必须为正整数"
-        await self.db.add_item(group_id, player_id, item_name, quantity, grade=grade)
+        capacity = self.inventory_capacity() if capped else 0
+        added = await self.db.add_item_capped(
+            group_id, player_id, item_name, quantity, capacity=capacity, grade=grade
+        )
+        if not added:
+            return False, (
+                f"储物空间已满（上限 {capacity} 种），无法放入新道具 "
+                f"{format_item_display(item_name, grade, quantity)}；请先清理或送出后再接受"
+            )
         await self.db.commit()
         return True, f"已收到 {format_item_display(item_name, grade, quantity)}"
 

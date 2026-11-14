@@ -374,7 +374,7 @@ class TestGiveAndTakeItems:
     @pytest.mark.asyncio
     async def test_give_items(self, service):
         await service.db.upsert_player("g1", "u1", "Alice")
-        success, msg = await service.give_items("g1", "Alice", [("铁剑", 2), ("生命药水", 3)])
+        success, msg, _ = await service.give_items("g1", "Alice", [("铁剑", 2), ("生命药水", 3)])
         assert success is True
         assert "铁剑×2" in msg
         items = await service.db.get_player_items("g1", "u1")
@@ -382,7 +382,7 @@ class TestGiveAndTakeItems:
 
     @pytest.mark.asyncio
     async def test_give_items_nonexistent_player(self, service):
-        success, msg = await service.give_items("g1", "Ghost", [("铁剑", 1)])
+        success, msg, _ = await service.give_items("g1", "Ghost", [("铁剑", 1)])
         assert success is False
         assert "在本宇宙未寻找到" in msg
 
@@ -653,7 +653,7 @@ class TestItemsWithGrade:
     @pytest.mark.asyncio
     async def test_give_item_with_grade(self, service):
         await service.db.upsert_player("g1", "u1", "Alice")
-        success, msg = await service.give_items("g1", "Alice", [("共生噬刃（C级）", 2)])
+        success, msg, _ = await service.give_items("g1", "Alice", [("共生噬刃（C级）", 2)])
         assert success is True
         items = await service.db.get_player_items("g1", "u1")
         assert len(items) == 1

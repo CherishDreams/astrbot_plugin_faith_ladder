@@ -97,6 +97,35 @@ class GiftCommandsMixin:
             yield event.plain_result(msg)
             return
 
+        # 先看接收方还放不放得下：放不下就立刻退还，别让道具在待处理赠送里
+        # 卡到超时才退（发送方等 4 分钟才知道白送了）。必须用**实际扣下来的**
+        # grade——发送方写「铁剑」时，扣的可能是「铁剑（A级）」那一行。
+        #
+        # 这段在 deduct_item 之后（道具已经扣下），所以判错方向的代价不对称：
+        # 误判"放得下"只是走回原来的超时/接受兜底，误判"放不下"会把一次正常
+        # 赠送拒掉。查询本身出错时因此按"放得下"放行（fail-open），真正的
+        # 权威判定在接收方的 receive_item(capped=True)。
+        try:
+            has_room = await self.ladder_service.inventory_has_room(
+                group_id, receiver_player.player_id, base_name, grade
+            )
+            if not has_room:
+                used = len(await self.db_manager.get_player_items(
+                    group_id, receiver_player.player_id
+                ))
+        except Exception as e:
+            logger.warning(f"[Gift] 容量预检失败，按可放入处理: {e}")
+            has_room, used = True, 0
+        if not has_room:
+            await self.ladder_service.receive_item(
+                group_id, sender_player.player_id, sender_name, base_name, quantity, grade=grade
+            )
+            yield event.plain_result(
+                f"{receiver_name} 的储物空间已满"
+                f"（{used}/{self.ladder_service.inventory_capacity()} 种），道具已退回。"
+            )
+            return
+
         # 保存待处理赠送（DB 为准，成功后写内存缓存）
         import json
         gift_data = {
@@ -197,26 +226,39 @@ class GiftCommandsMixin:
             yield event.plain_result("没有待接受的赠送（或赠送已被处理）。")
             return
 
+        from astrbot_plugin_faith_ladder.item_utils import format_item_display
+        success, msg = await self.ladder_service.receive_item(
+            gift["group_id"], gift["receiver_id"], gift["receiver_name"],
+            gift["item_name"], gift["quantity"], grade=gift.get("grade"),
+            capped=True,
+        )
+
+        if not success:
+            # 认领之后才判定容量：放不下必须原样退回发送方，否则这件道具
+            # 既不在接收方手里、也不在发送方手里（pending 记录已被删掉）。
+            # 退回走不带 capped 的路径（退回永远不受容量限制）。
+            await self.ladder_service.receive_item(
+                gift["group_id"], gift["sender_id"], gift["sender_name"],
+                gift["item_name"], gift["quantity"], grade=gift.get("grade")
+            )
+            display = format_item_display(gift["item_name"], gift.get("grade"), gift["quantity"])
+            yield event.plain_result(
+                f"接受失败：{msg}。\n{display} 已退回 {gift['sender_name']}。"
+            )
+            return
+
         # 记录今日已接受道具（用于计数）。诸神不受上限约束，也不占用接收方的配额。
+        # 放在发放成功之后：容量满导致的失败不该消耗当日次数。
         if not is_god:
             if not await self.db_manager.record_gift_accept(group_id, receiver_id):
                 logger.warning(
                     f"[Gift] 接受计数写入失败: group={group_id} receiver={receiver_id}"
                 )
 
-        from astrbot_plugin_faith_ladder.item_utils import format_item_display
-        success, msg = await self.ladder_service.receive_item(
-            gift["group_id"], gift["receiver_id"], gift["receiver_name"],
-            gift["item_name"], gift["quantity"], grade=gift.get("grade")
+        display = format_item_display(gift["item_name"], gift.get("grade"), gift["quantity"])
+        yield event.plain_result(
+            f"已接受 {gift['sender_name']} 赠送的 {display}"
         )
-
-        if success:
-            display = format_item_display(gift["item_name"], gift.get("grade"), gift["quantity"])
-            yield event.plain_result(
-                f"已接受 {gift['sender_name']} 赠送的 {display}"
-            )
-        else:
-            yield event.plain_result(f"接受失败：{msg}")
 
     async def _reject_gift_impl(self, event: "AstrMessageEvent"):
         """接收方拒绝赠送，无需参数。（注册在 main.py）"""

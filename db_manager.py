@@ -1543,6 +1543,60 @@ class DatabaseManager:
             (group_id, player_id, item_name, grade_to_storage(grade), quantity)
         )
 
+    async def inventory_state(self, group_id: str, player_id: str,
+                              item_name: str = None, grade: str = None) -> tuple:
+        """一次查询拿到储物空间的占用情况，返回 (种类数, 该行是否已存在)。
+
+        种类数 = player_items 的行数（主键含 grade，所以同名不同等级各算一种）。
+        item_name 为 None 时只统计种类数，第二项恒为 False。
+
+        供容量判定使用：`add_item_capped` 在**不自己开事务**的前提下需要
+        「先看再写」，靠模块底部 `_serialized` 的写锁保证这段之间没有别的任务插入。
+        """
+        if item_name is None:
+            async with self._db.execute(
+                "SELECT COUNT(*) FROM player_items WHERE group_id = ? AND player_id = ?",
+                (group_id, player_id)
+            ) as cursor:
+                return (await cursor.fetchone())[0], False
+
+        async with self._db.execute(
+            "SELECT COUNT(*) FROM player_items WHERE group_id = ? AND player_id = ?",
+            (group_id, player_id)
+        ) as cursor:
+            species = (await cursor.fetchone())[0]
+        async with self._db.execute(
+            "SELECT 1 FROM player_items "
+            "WHERE group_id = ? AND player_id = ? AND item_name = ? AND grade = ?",
+            (group_id, player_id, item_name, grade_to_storage(grade))
+        ) as cursor:
+            exists = (await cursor.fetchone()) is not None
+        return species, exists
+
+    async def add_item_capped(self, group_id: str, player_id: str, item_name: str,
+                              quantity: int = 1, capacity: int = 0,
+                              grade: str = None) -> bool:
+        """带上限地增加道具。返回是否写入成功。
+
+        规则（见配置项 inventory_capacity）：
+        - 已持有同一 (名字, 等级)：直接叠加，**不受上限影响**（叠加不增加行数）；
+        - 新增一种：种类数已达 capacity 时不写入并返回 False；
+        - capacity <= 0 表示不限制，等价于 add_item。
+
+        刻意不自己 commit、也不开事务：本方法可能在 batch_add_scores 的外层事务里
+        被调用，提前提交会把整批的原子性打碎（与 add_item 的约定一致）。并发安全
+        来自模块底部 `_serialized`——公开 async 方法整体持 `_write_guard`，
+        所以「读种类数 → 写入」之间不会有别的任务插进来。方法名因此不能带下划线前缀。
+        """
+        if quantity <= 0:
+            return False
+        if capacity > 0:
+            species, exists = await self.inventory_state(group_id, player_id, item_name, grade)
+            if not exists and species >= capacity:
+                return False
+        await self.add_item(group_id, player_id, item_name, quantity, grade=grade)
+        return True
+
     async def remove_item(self, group_id: str, player_id: str, item_name: str, quantity: int = None,
                           grade: str = None, require_sufficient: bool = False) -> bool:
         """减少道具。quantity=None 时删除该行。grade 为解析侧三态等级。

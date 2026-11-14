@@ -56,7 +56,14 @@ class InventoryCommandsMixin:
             yield event.plain_result(INVALID_ITEM_FORMAT)
             return
 
-        success, message = await self.ladder_service.give_items(group_id, player_name, items)
+        success, message, rejected = await self.ladder_service.give_items(
+            group_id, player_name, items
+        )
+        if rejected:
+            # 信仰主题文案的模板会声称「这些道具已赐予」，部分/全部未放入时
+            # 用它就是撒谎。满了就直说，让诸神知道该先清哪些。
+            yield event.plain_result(message)
+            return
         if success:
             # 使用信仰主题消息
             faith = await self._get_god_faith(user_id)
