@@ -123,17 +123,26 @@ class _Host(ConfigMixin, PlayerCommandsMixin):
 
 
 class _Event:
-    """假事件：只需要录入路径用到的那几样。"""
+    """假事件：只需要录入路径用到的那几样。
+
+    fresh_card 模拟"协议端缓存 vs no_cache 新读"两种结果：不带 no_cache 时返回
+    card（旧缓存），带 no_cache=True 时返回 fresh_card。reject_no_cache 模拟
+    不认该参数的老协议端（抛 TypeError，调用方应退回普通调用）。
+    """
 
     def __init__(self, args="", at_user_id=None, card="", member_error=None,
-                 message_str="", mentions=(), members=None):
+                 message_str="", mentions=(), members=None,
+                 fresh_card=None, reject_no_cache=False):
         self.args = args
         self.at_user_id = at_user_id
         self.card = card
+        self.fresh_card = fresh_card
+        self.reject_no_cache = reject_no_cache
         self.member_error = member_error
         self.message_str = message_str
         self.mentions = list(mentions)
         self.members = members or []
+        self.member_calls = []
 
     def get_sender_id(self):
         return "999"
@@ -148,10 +157,20 @@ class _Event:
     def bot(self):
         return self
 
-    async def get_group_member_info(self, group_id, user_id):
+    async def get_group_member_info(self, group_id, user_id, **kwargs):
+        self.member_calls.append(dict(kwargs))
+        if kwargs.get("no_cache") and self.reject_no_cache:
+            raise TypeError(
+                "get_group_member_info() got an unexpected keyword argument 'no_cache'"
+            )
         if self.member_error is not None:
             raise self.member_error
+        if kwargs.get("no_cache") and self.fresh_card is not None:
+            return {"card": self.fresh_card}
         return {"card": self.card}
+
+    async def get_group_member_list(self, group_id):
+        return self.members
 
 
 async def _run(host, event):
@@ -421,4 +440,108 @@ class TestSpecificFaithArgToPath:
         player = await db_manager.get_player_by_name("10001", "张三")
         assert player is not None
         assert player.specific_faith == "命运"
+        assert player.faith == "虚无"
+
+
+class TestStaleMemberCard:
+    """2026-12-04 线上：玩家刚设好群名片就来录入，协议端缓存里还是旧名片。
+
+    `【命运】明眸 终末之笔 1000 100` 被读成「明眸」→ 命途/职业全空 →
+    回「缺少必要参数」。修法：no_cache 新读 + At 原文按字段补全 + 成员列表兜底。
+    """
+
+    QQ = "2314617721"
+    CARD = "【命运】明眸 终末之笔 1000 100"
+    STALE = "明眸"
+
+    async def test_no_cache_reads_fresh_card(self, db_manager, stubbed_components):
+        """不带 no_cache 是旧名片「明眸」，no_cache=True 必须读到完整名片。"""
+        host = _Host(db_manager)
+        event = _Event(
+            at_user_id=self.QQ,
+            card=self.STALE,
+            fresh_card=self.CARD,
+        )
+        await _run(host, event)
+
+        player = await db_manager.get_player_by_name("10001", "明眸")
+        assert player is not None, "必须按新名片录入成功"
+        assert player.class_ == "猎人"
+        assert player.faith == "虚无"
+        assert player.specific_faith == "命运"
+        assert player.qq_id == self.QQ
+        assert event.member_calls and event.member_calls[0].get("no_cache") is True
+
+    async def test_at_text_fills_stale_card_fields(self, db_manager, stubbed_components):
+        """接口只给了旧名片（姓名），At 原文是完整名片时按字段补全。"""
+        host = _Host(db_manager)
+        await _run(host, _Event(
+            at_user_id=self.QQ,
+            card=self.STALE,
+            message_str=f"录入玩家 @{self.CARD}({self.QQ})",
+            mentions=[(self.CARD, self.QQ)],
+        ))
+
+        player = await db_manager.get_player_by_name("10001", "明眸")
+        assert player is not None
+        assert player.class_ == "猎人"
+        assert player.faith == "虚无"
+        assert player.specific_faith == "命运"
+
+    async def test_no_cache_rejected_falls_back(self, db_manager, stubbed_components):
+        """老协议端不认 no_cache（TypeError）：退回普通调用仍能录入。"""
+        host = _Host(db_manager)
+        event = _Event(at_user_id=self.QQ, card=self.CARD, reject_no_cache=True)
+        await _run(host, event)
+
+        assert await db_manager.get_player_by_name("10001", "明眸") is not None
+        assert event.member_calls[0].get("no_cache") is True
+        assert event.member_calls[1] == {}, "第二次调用要不带 no_cache"
+
+    async def test_member_list_fallback(self, db_manager, stubbed_components):
+        """接口彻底失败、也没有 At 原文时，用群成员列表兜底。"""
+        host = _Host(db_manager)
+        await _run(host, _Event(
+            at_user_id=self.QQ,
+            card="",
+            member_error=RuntimeError("permission denied"),
+            members=[{"user_id": int(self.QQ), "card": self.CARD}],
+        ))
+
+        player = await db_manager.get_player_by_name("10001", "明眸")
+        assert player is not None
+        assert player.class_ == "猎人"
+
+    async def test_missing_params_reply_shows_raw_card_and_source(
+        self, db_manager, stubbed_components,
+    ):
+        """缺参回复必须带上机器人实际读到的名片与来源，避免只能靠猜。"""
+        host = _Host(db_manager)
+        results = await _run(host, _Event(at_user_id=self.QQ, card=self.STALE))
+
+        text = str(results[0])
+        assert "缺少必要参数" in text
+        assert "机器人读到的名片" in text
+        assert self.STALE in text
+        assert "来源：成员信息接口" in text
+
+    async def test_at_placeholder_without_name_still_registers(
+        self, db_manager, stubbed_components,
+    ):
+        """宿主 message_str 里只有 `[At:QQ]`（At.name 为空）时，仍按接口名片录入。
+
+        `[At:QQ]` 是 AstrBot 日志概要的渲染，不是 handler 必须依赖的输入；
+        主来源始终是 get_group_member_info，@ 文本只做补全。
+        """
+        host = _Host(db_manager, real_args=True)
+        await _run(host, _Event(
+            at_user_id=self.QQ,
+            card=self.CARD,
+            message_str=f"录入玩家 [At:{self.QQ}]",
+            mentions=[("", self.QQ)],
+        ))
+
+        player = await db_manager.get_player_by_name("10001", "明眸")
+        assert player is not None
+        assert player.class_ == "猎人"
         assert player.faith == "虚无"

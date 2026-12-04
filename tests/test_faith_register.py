@@ -110,12 +110,14 @@ class _Host(ConfigMixin, PlayerCommandsMixin):
 
 class _Event:
     def __init__(self, card="", message_str="", sender=QQ, member_error=None,
-                 mentions=()):
+                 mentions=(), fresh_card=None):
         self.card = card
+        self.fresh_card = fresh_card
         self.message_str = message_str
         self.sender = sender
         self.member_error = member_error
         self.mentions = list(mentions)
+        self.member_calls = []
         self.stopped = False
 
     def get_sender_id(self):
@@ -134,9 +136,12 @@ class _Event:
     def bot(self):
         return self
 
-    async def get_group_member_info(self, group_id, user_id):
+    async def get_group_member_info(self, group_id, user_id, **kwargs):
+        self.member_calls.append(dict(kwargs))
         if self.member_error is not None:
             raise self.member_error
+        if kwargs.get("no_cache") and self.fresh_card is not None:
+            return {"card": self.fresh_card}
         return {"card": self.card}
 
 
@@ -363,3 +368,19 @@ class TestRegistration:
         host.config = {}
         host._build_prayer_cache()
         assert "信仰注册" in host._command_prefixes
+
+
+class TestStaleCardForSelfRegister:
+    """玩家刚改完名片就发「信仰注册」：no_cache 要读到新名片，不能停在旧缓存。"""
+
+    async def test_no_cache_reads_fresh_card(self, db_manager, stubbed_components):
+        host = _Host(db_manager)
+        event = _Event(card="子琅", fresh_card=CARD, message_str="信仰注册")
+        await _run(host, event)
+
+        player = await db_manager.get_player_by_name("10001", "子琅")
+        assert player is not None, "必须按新名片录入成功"
+        assert player.class_ == "战士"
+        assert player.specific_faith == "繁荣"
+        assert player.qq_id == QQ
+        assert event.member_calls and event.member_calls[0].get("no_cache") is True

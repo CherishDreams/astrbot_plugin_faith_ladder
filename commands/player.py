@@ -33,6 +33,115 @@ except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日
 class PlayerCommandsMixin:
     """玩家档案与身份绑定（录入/检测/绑定/换绑/职业/立誓/弃誓）。"""
 
+    @staticmethod
+    def _member_card_text(info) -> str:
+        """从 get_group_member_info 的返回值里取群名片（card 优先，回退昵称）。"""
+        if not isinstance(info, dict):
+            return ""
+        return str(info.get("card") or info.get("nickname") or "")
+
+    @staticmethod
+    def _count_card_fields(parsed) -> int:
+        """解析结果里非空字段数，用来判断两份名片哪份更完整。"""
+        if not parsed:
+            return 0
+        return sum(1 for value in parsed.values() if value)
+
+    @staticmethod
+    def _merge_card_parses(*parsed_dicts):
+        """按字段合并多份名片解析结果：靠前的来源优先，空字段由后面的补。"""
+        merged = {
+            "specific_faith": None, "faith": None, "class_": None, "player_name": None,
+        }
+        for parsed in parsed_dicts:
+            if not parsed:
+                continue
+            for key in merged:
+                if merged[key] is None and parsed.get(key):
+                    merged[key] = parsed[key]
+        return merged
+
+    async def _fetch_member_card(self, event: "AstrMessageEvent", group_id: str, qq: str):
+        """读取目标成员的群名片，返回 `(card, source, parsed, error)`。
+
+        来源优先级：`get_group_member_info(no_cache=True)` → At 原文 → 群成员列表。
+
+        - **no_cache=True**：OneBot11 默认使用协议端缓存。玩家刚改完群名片、诸神
+          立刻录入时，缓存里可能还是改之前的旧名片（2026-12-04 线上：
+          `【命运】明眸 终末之笔 1000 100` 被读成「明眸」，命途/职业全空，
+          于是回「缺少必要参数」）。
+        - **At 原文**：适配器拼进 message_str 的就是群名片；接口拿到的更旧/不全时
+          用它按字段补全（两份都解析，不整段二选一）。
+        - **群成员列表**：前两者都拿不到时兜底。
+        """
+        api_card = ""
+        error = None
+        try:
+            info = await event.bot.get_group_member_info(
+                group_id=int(group_id), user_id=int(qq), no_cache=True
+            )
+            api_card = self._member_card_text(info)
+        except TypeError:
+            # 老协议端/包装不认 no_cache：退回不带该参数的调用（保持旧行为）
+            try:
+                info = await event.bot.get_group_member_info(
+                    group_id=int(group_id), user_id=int(qq)
+                )
+                api_card = self._member_card_text(info)
+            except Exception as e:
+                error = e
+        except Exception as e:
+            error = e
+
+        at_card = ""
+        for name, at_qq in self._mention_texts(event):
+            if name and str(at_qq) == str(qq):
+                at_card = str(name)
+                break
+
+        api_parsed = self._parse_card_info(api_card) if api_card else None
+        at_parsed = (
+            self._parse_card_info(at_card)
+            if at_card and at_card != api_card
+            else None
+        )
+        merged = self._merge_card_parses(api_parsed, at_parsed)
+
+        if not api_card and not at_card:
+            # 接口和 At 原文都拿不到：翻群成员列表兜底。
+            # 取不到这个方法时不算错误——否则"名片是空的"会被误报成接口异常。
+            list_members = getattr(event.bot, "get_group_member_list", None)
+            if callable(list_members):
+                try:
+                    members = await list_members(group_id=int(group_id))
+                    for member in members or []:
+                        if str(member.get("user_id")) == str(qq):
+                            list_card = str(member.get("card") or member.get("nickname") or "")
+                            if list_card:
+                                return (
+                                    list_card, "群成员列表",
+                                    self._parse_card_info(list_card), error,
+                                )
+                            break
+                except Exception as e:
+                    if error is None:
+                        error = e
+            return "", "未读到", merged, error
+
+        # 展示用名片取字段更完整的那份（并列时用接口的）
+        if self._count_card_fields(at_parsed) > self._count_card_fields(api_parsed):
+            return at_card, "At 提及原文", merged, error
+        if api_card and at_card and at_card != api_card:
+            at_contributed = any(
+                api_parsed.get(key) is None and merged.get(key)
+                for key in merged
+            )
+            if at_contributed:
+                return api_card, "成员信息接口 + At 提及原文", merged, error
+        if api_card:
+            return api_card, "成员信息接口", merged, error
+        return at_card, "At 提及原文", merged, error
+
     async def _register_player_impl(self, event: "AstrMessageEvent"):
         """录入新玩家。（注册在 main.py）"""
         blocked, gate_msg = await self._gate(event, None)
@@ -57,27 +166,26 @@ class PlayerCommandsMixin:
         auto_class = None
         auto_name = None
         auto_specific_faith = None
+        card = ""
+        card_source = "未读到"
         card_read_error = None
 
         if at_user_id:
-            # 获取 @ 用户的群名片
-            try:
-                member_info = await event.bot.get_group_member_info(
-                    group_id=int(group_id), user_id=int(at_user_id)
-                )
-                card = member_info.get("card") or member_info.get("nickname") or ""
-                if card:
-                    parsed = self._parse_card_info(card)
-                    auto_faith = parsed["faith"]
-                    auto_class = parsed["class_"]
-                    auto_name = parsed["player_name"]
-                    auto_specific_faith = parsed["specific_faith"]
-            except Exception as e:
+            # 群名片可能被协议端缓存成旧版本（玩家刚改完名片就来录入）。这里不是
+            # 简单读一次接口：no_cache 新读 → At 原文 → 成员列表，按字段合并。
+            card, card_source, parsed, card_read_error = await self._fetch_member_card(
+                event, group_id, at_user_id
+            )
+            auto_faith = parsed["faith"]
+            auto_class = parsed["class_"]
+            auto_name = parsed["player_name"]
+            auto_specific_faith = parsed["specific_faith"]
+            if card_read_error is not None:
                 # 不再静默：取不到名片时下面只会报"缺少必要参数"，看不出真正原因
                 # （机器人没有查看群成员的权限、对方已退群、适配器接口异常）
-                card_read_error = e
                 logger.warning(
-                    f"[Register] 读取群成员信息失败 group={group_id} qq={at_user_id}: {e}"
+                    f"[Register] 读取群成员信息失败 group={group_id} qq={at_user_id}: "
+                    f"{card_read_error}（已尝试 At 原文/成员列表兜底，名片={card or '空'}）"
                 )
 
         # 从参数文本中提取显式值
@@ -171,6 +279,13 @@ class PlayerCommandsMixin:
             errors.append(f"职业（可选: {'/'.join(VALID_CLASSES)}）")
 
         if errors:
+            # 留痕：把"机器人实际读到的名片"写进日志，线上再遇到时不用靠猜
+            logger.warning(
+                f"[Register] 缺少必要参数 group={group_id} qq={at_user_id or '-'} "
+                f"source={card_source} card={card or '空'} "
+                f"parsed=姓名:{auto_name or '?'} 信仰:{auto_specific_faith or auto_faith or '?'} "
+                f"职业:{auto_class or '?'} args={clean_args!r}"
+            )
             # 「补一次即可」示例：已知的照原样填上，缺的留 <占位>，让诸神能直接照抄
             # （此前只列缺失项与可选值，补写时还得自己拼命令）。
             sample_tokens = []
@@ -194,12 +309,14 @@ class PlayerCommandsMixin:
                         f"\n未能读取被 @ 用户的群名片（{card_read_error}）："
                         "可能是机器人没有查看群成员的权限，或对方已不在群内。"
                     )
-                else:
-                    auto_info = (
-                        f"\n从名片自动提取: 姓名={auto_name or '?'}, "
-                        f"信仰={auto_specific_faith or auto_faith or '?'}, "
-                        f"职业={auto_class or '?'}"
-                    )
+                # 把原始名片与来源一并回显：下次失败时，回复本身就是证据
+                # （能区分"名片没写全"和"机器人读到旧缓存"）。
+                auto_info += (
+                    f"\n机器人读到的名片：「{card or '（空）'}」（来源：{card_source}）\n"
+                    f"从名片自动提取: 姓名={auto_name or '?'}, "
+                    f"信仰={auto_specific_faith or auto_faith or '?'}, "
+                    f"命途={auto_faith or '?'}, 职业={auto_class or '?'}"
+                )
             yield event.plain_result(
                 f"缺少必要参数: {', '.join(errors)}\n"
                 f"补一次即可（把 <…> 换成实际值）：{sample}\n"
@@ -306,31 +423,31 @@ class PlayerCommandsMixin:
             )
             return
 
-        try:
-            member_info = await event.bot.get_group_member_info(
-                group_id=int(group_id), user_id=int(user_id)
-            )
-            card = member_info.get("card") or member_info.get("nickname") or ""
-        except Exception as e:
+        # 与「录入玩家」共用同一套名片读取：no_cache 新读 → At 原文 → 成员列表。
+        # 自助注册通常没有 @，At 原文为空，主要靠 no_cache 解决"刚改完名片就读到旧版"。
+        card, card_source, parsed, card_error = await self._fetch_member_card(
+            event, group_id, user_id
+        )
+        if card_error is not None:
             # 与录入玩家一致：取不到名片要说清原因，否则玩家只会看到"格式不符"
             logger.warning(
-                f"[SelfRegister] 读取群成员信息失败 group={group_id} qq={user_id}: {e}"
+                f"[SelfRegister] 读取群成员信息失败 group={group_id} qq={user_id}: "
+                f"{card_error}（已尝试成员列表兜底，来源={card_source}，名片={card or '空'}）"
             )
-            yield event.plain_result(
-                f"未能读取你的群名片（{e}）。\n"
-                "可能是机器人没有查看群成员的权限，或你的账号信息暂时不可用；"
-                "请稍后再试，或请诸神用「录入玩家 @你」代为录入。"
-            )
-            return
-
         if not card.strip():
-            yield event.plain_result(
-                "你的群名片是空的，无法识别。请先设置群名片"
-                "（姓名 / 命途 / 职业）后再发送「信仰注册」。"
-            )
+            if card_error is not None:
+                yield event.plain_result(
+                    f"未能读取你的群名片（{card_error}）。\n"
+                    "可能是机器人没有查看群成员的权限，或你的账号信息暂时不可用；"
+                    "请稍后再试，或请诸神用「录入玩家 @你」代为录入。"
+                )
+            else:
+                yield event.plain_result(
+                    "你的群名片是空的，无法识别。请先设置群名片"
+                    "（姓名 / 命途 / 职业）后再发送「信仰注册」。"
+                )
             return
 
-        parsed = self._parse_card_info(card)
         player_name = parsed["player_name"]
         faith_name = parsed["faith"]
         class_name = parsed["class_"]
