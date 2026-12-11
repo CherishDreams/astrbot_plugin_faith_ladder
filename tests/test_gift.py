@@ -137,6 +137,30 @@ class TestPendingGiftSemantics:
         assert (await service.db.get_player_items("g1", "u1"))[0]["quantity"] == 3
 
     @pytest.mark.asyncio
+    async def test_cleanup_merges_timeout_notifications_per_group(self, service):
+        """同一群同一次清理里退回多件：只发一条通知，不再一件一条。"""
+        await service.db.upsert_player("g1", "u1", "Alice")
+        await service.db.save_pending_gift(
+            "g1", "u2", "u1", "Alice", "Bob", self._items("铁剑", 1)
+        )
+        await service.db.save_pending_gift(
+            "g1", "u3", "u1", "Alice", "Carol", self._items("药水", 2)
+        )
+
+        sent = []
+
+        async def notify(group_id, text):
+            sent.append((group_id, text))
+
+        refunded = await service.cleanup_expired_gifts(
+            max_age_seconds=-1, notify=notify
+        )
+        assert refunded == 2
+        assert len(sent) == 1, "同群两件超时应合并成一条"
+        assert sent[0][0] == "g1"
+        assert "铁剑" in sent[0][1] and "药水" in sent[0][1]
+
+    @pytest.mark.asyncio
     async def test_remove_item_require_sufficient_keeps_data(self, service):
         """严格模式下数量不足时不得改动数据（旧默认行为是截断到 0）。"""
         await service.db.upsert_player("g1", "u1", "Alice")

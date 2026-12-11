@@ -4,6 +4,8 @@ Tests for the ladder service business logic.
 
 import pytest
 from astrbot_plugin_faith_ladder.ladder_service import LadderService
+from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
+from astrbot_plugin_faith_ladder.commands.gate import GateMixin
 
 
 @pytest.mark.asyncio
@@ -293,3 +295,62 @@ class TestLeaderboardCacheTtl:
         await service.get_pilgrimage_leaderboard_text("g1", 10)
         await service.get_pilgrimage_leaderboard_text("g1", 10)
         assert calls["n"] == 2
+
+
+class TestLadderCooldownNotice:
+    """冷却提示：同一窗口第一次回剩余秒数，之后静默（并 stop_event）。"""
+
+    class _Event:
+        def __init__(self):
+            self.stopped = False
+
+        def get_sender_id(self):
+            return "10001"
+
+        def plain_result(self, text):
+            return text
+
+        def stop_event(self):
+            self.stopped = True
+
+    class _Service:
+        def __init__(self):
+            self.calls = []
+
+        async def get_leaderboard_text(self, group_id, limit, min_ladder_score):
+            self.calls.append(group_id)
+            return "榜单"
+
+    class _Host(ConfigMixin, GateMixin):
+        def __init__(self):
+            from astrbot_plugin_faith_ladder.cooldown import CooldownManager
+
+            self.config = {}
+            self.ladder_service = TestLadderCooldownNotice._Service()
+            self.cooldown_manager = CooldownManager()
+            self.cooldown_manager.set_cooldown("10001:ladder")
+
+        async def _check_perm(self, event):
+            return True
+
+        def _get_group_id(self, event):
+            return "g1"
+
+        async def _send_forward_text(self, event, group_id, title, text):
+            return True
+
+    async def test_first_denial_messages_second_silent(self):
+        from astrbot_plugin_faith_ladder.commands.scoreboard import ScoreboardCommandsMixin
+
+        host = self._Host()
+
+        first_event = self._Event()
+        first = [r async for r in ScoreboardCommandsMixin._ladder_impl(host, first_event)]
+        assert len(first) == 1 and "冷却中" in first[0]
+        assert first_event.stopped is True
+
+        second_event = self._Event()
+        second = [r async for r in ScoreboardCommandsMixin._ladder_impl(host, second_event)]
+        assert second == [], "同一冷却窗口内第二次起静默"
+        assert second_event.stopped is True
+        assert host.ladder_service.calls == []

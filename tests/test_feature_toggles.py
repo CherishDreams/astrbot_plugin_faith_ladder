@@ -1,5 +1,5 @@
 """
-模块级功能开关：关掉某个玩法时给出明确提示，且不产生任何数据变化。
+模块级功能开关：关掉某个玩法时**静默**（不回复、阻止 AI 代答），且不产生任何数据变化。
 
 开关判定收在 commands/gate.py::GateMixin._gate 里（与群访问控制、状态阻断同一处），
 所以这里既测判定，也测"关掉后真的什么都没发生"。
@@ -10,7 +10,7 @@ import pytest
 from astrbot_plugin_faith_ladder.commands.gate import ACTION_FEATURE
 from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
 from astrbot_plugin_faith_ladder.commands.gate import GateMixin
-from astrbot_plugin_faith_ladder.messages import FEATURE_LABELS, feature_disabled_message
+from astrbot_plugin_faith_ladder.messages import FEATURE_LABELS
 from astrbot_plugin_faith_ladder.plugin_config import schema_has
 
 
@@ -23,8 +23,14 @@ class _Host(ConfigMixin, GateMixin):
 
 
 class _Event:
+    def __init__(self):
+        self.stopped = False
+
     def get_sender_id(self):
         return "999"
+
+    def stop_event(self):
+        self.stopped = True
 
 
 def _host(**config):
@@ -33,11 +39,13 @@ def _host(**config):
 
 class TestFeatureDecision:
     @pytest.mark.parametrize("action", sorted(ACTION_FEATURE))
-    async def test_action_is_blocked_when_its_feature_is_off(self, action):
+    async def test_action_is_blocked_silently_when_its_feature_is_off(self, action):
         host = _host(**{ACTION_FEATURE[action]: False})
-        blocked, msg = await host._gate(_Event(), action)
+        event = _Event()
+        blocked, msg = await host._gate(event, action)
         assert blocked is True
-        assert msg == feature_disabled_message(ACTION_FEATURE[action])
+        assert msg is None, "关闭态必须静默：不带文案"
+        assert event.stopped is True, "不 stop_event 的话 AI 还会补一句"
 
     @pytest.mark.parametrize("action", sorted(ACTION_FEATURE))
     async def test_action_is_allowed_by_default(self, action):
@@ -58,16 +66,19 @@ class TestFeatureDecision:
         )
         assert await host._gate(_Event(), None) == (False, None)
 
+    async def test_group_access_block_stays_silent_without_stopping(self):
+        """群访问控制与功能关闭不同：不回复、也不抢事件（其他插件/AI 可处理）。"""
+        host = _host(group_access_mode="blacklist", group_access_list=["100"])
+        event = _Event()
+        assert await host._gate(event, "scoreboard") == (True, None)
+        assert event.stopped is False
+
 
 class TestFeatureTableIntegrity:
     def test_every_feature_has_label_and_schema_key(self):
         for action, feature_key in ACTION_FEATURE.items():
             assert schema_has(feature_key), f"{action} 指向的 {feature_key} 不在 schema 里"
-            assert feature_key in FEATURE_LABELS, f"{feature_key} 没有给玩家看的名字"
-
-    def test_disabled_message_names_the_feature(self):
-        assert "道具赠送" in feature_disabled_message("feature_gift_enabled")
-        assert "群管指令" in feature_disabled_message("feature_qq_admin_enabled")
+            assert feature_key in FEATURE_LABELS, f"{feature_key} 没有给日志用的名字"
 
 
 class TestFeatureToggleOnRealCommand:
@@ -89,6 +100,9 @@ class TestFeatureToggleOnRealCommand:
             pass
 
     class _CommandEvent:
+        def __init__(self):
+            self.stopped = False
+
         def get_sender_id(self):
             return "999"
 
@@ -96,7 +110,7 @@ class TestFeatureToggleOnRealCommand:
             return text
 
         def stop_event(self):
-            pass
+            self.stopped = True
 
     class _LadderHost(ConfigMixin, GateMixin):
         def __init__(self, config):
@@ -117,16 +131,18 @@ class TestFeatureToggleOnRealCommand:
         from astrbot_plugin_faith_ladder.commands.scoreboard import ScoreboardCommandsMixin
 
         host = self._LadderHost(dict(config))
-        replies = [r async for r in ScoreboardCommandsMixin._ladder_impl(host, self._CommandEvent())]
-        return host, replies
+        event = self._CommandEvent()
+        replies = [r async for r in ScoreboardCommandsMixin._ladder_impl(host, event)]
+        return host, replies, event
 
-    async def test_disabled_scoreboard_replies_and_skips_service(self):
-        host, replies = await self._run(feature_scoreboard_enabled=False)
-        assert replies == ["「排行榜」功能已被管理员关闭。"]
+    async def test_disabled_scoreboard_is_silent_and_skips_service(self):
+        host, replies, event = await self._run(feature_scoreboard_enabled=False)
+        assert replies == []
+        assert event.stopped is True, "关闭态要阻止 AI 代答"
         assert host.ladder_service.calls == []
 
     async def test_enabled_scoreboard_runs(self):
-        host, _ = await self._run()
+        host, _, _ = await self._run()
         assert host.ladder_service.calls == ["100"]
 
 

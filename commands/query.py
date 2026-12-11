@@ -13,6 +13,7 @@ from __future__ import annotations
 import random
 from typing import TYPE_CHECKING, Optional
 
+from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import PLAYER_NOT_FOUND, QUERY_COOLDOWN_MSG
 
 if TYPE_CHECKING:
@@ -88,9 +89,13 @@ class QueryCommandsMixin:
 
         cooldown_seconds = self._cfg("query_cooldown_seconds")
         cd_key = f"{user_id}:query"
-        if not self.cooldown_manager.check_cooldown(cd_key, cooldown_seconds):
-            remaining = self.cooldown_manager.get_remaining(cd_key, cooldown_seconds)
-            yield event.plain_result(QUERY_COOLDOWN_MSG.format(seconds=f"{remaining:.0f}"))
+        blocked, cd_msg = cooldown_check(
+            self.cooldown_manager, cd_key, cooldown_seconds, QUERY_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
             return
         self.cooldown_manager.set_cooldown(cd_key)
 

@@ -39,20 +39,28 @@ class _Player:
 
 
 class _Cooldown:
-    """可切换的冷却器：默认放行。"""
+    """可切换的冷却器：默认放行；冷却中同一窗口只允许提示一次。"""
 
     def __init__(self):
         self.allowed = True
         self.started = []
+        self.noticed = set()
 
     def check_cooldown(self, key, seconds):
         return self.allowed
+
+    def claim_notice(self, key):
+        if key in self.noticed:
+            return False
+        self.noticed.add(key)
+        return True
 
     def get_remaining(self, key, seconds):
         return float(seconds)
 
     def set_cooldown(self, key):
         self.started.append(key)
+        self.noticed.discard(key)
 
 
 class _Host(ConfigMixin, GateMixin, WishCommandsMixin):
@@ -100,6 +108,7 @@ class _Event:
         self._sender = sender
         self.message_obj = types.SimpleNamespace(group_id=group)
         self.results = []
+        self.stopped = False
 
     def get_sender_id(self):
         return self._sender
@@ -113,6 +122,9 @@ class _Event:
     def plain_result(self, text):
         self.results.append(text)
         return text
+
+    def stop_event(self):
+        self.stopped = True
 
 
 class _FakeContext:
@@ -201,14 +213,15 @@ class TestPlayerCommands:
         assert "本群招募中" in event.results[0]
         assert "名额：1 支，已用 0 支" in event.results[0]
 
-    async def test_create_reports_and_broadcasts(self, ctx):
+    async def test_create_reports_and_broadcasts_in_one_message(self, ctx):
         host, db, _, _ = ctx
         event = _Event("祈愿组队 3")
         await _collect(host._wish_create_impl(event))
 
+        assert len(event.results) == 1, "播报与回执应合并成一条"
         assert TEAM_NAME in event.results[0]
-        assert len(host.sent) == 1, "发起没有向群里播报"
-        assert "甲" in host.sent[0][1]
+        assert "甲" in event.results[0]
+        assert host.sent == [], "命令路径不再单独发群播报"
         assert await db.get_wish_team_by_name(GROUP, TEAM_NAME) is not None
 
     async def test_create_rejects_team_name_argument(self, ctx):
@@ -241,7 +254,8 @@ class TestPlayerCommands:
         ]:
             event = _Event(text)
             await _collect(impl(event))
-            assert "未在本群开启" in event.results[0], text
+            assert event.results == [], f"{text}：未列出的群必须静默"
+            assert event.stopped is True, f"{text}：静默时也要阻止 AI 代答"
 
     async def test_feature_toggle_blocks(self, ctx):
         host, _, _, config = ctx
@@ -249,7 +263,8 @@ class TestPlayerCommands:
 
         event = _Event("祈愿")
         await _collect(host._wish_impl(event))
-        assert "已被管理员关闭" in event.results[0]
+        assert event.results == [], "功能关闭必须静默"
+        assert event.stopped is True, "关闭态要阻止 AI 代答"
 
     async def test_group_access_silent(self, ctx):
         host, _, _, config = ctx
@@ -259,6 +274,7 @@ class TestPlayerCommands:
         event = _Event("祈愿")
         await _collect(host._wish_impl(event))
         assert event.results == [], "被排除的群必须完全静默"
+        assert event.stopped is False, "群访问控制不抢事件（让其他插件/AI 处理）"
         assert host.sent == []
 
     async def test_status_block_can_stop_wish(self, ctx):
@@ -290,8 +306,9 @@ class TestPlayerCommands:
 
         event = _Event("祈愿加入")
         await _collect(host._wish_join_impl(event))
+        assert len(event.results) == 1, "发车播报与个人回执应合并成一条"
         assert "满员发车" in event.results[0]
-        assert len(host.sent) == 1
+        assert host.sent == [], "命令路径不再单独发群播报"
         assert [s["status_name"] for s in await db.get_player_statuses(GROUP, "name:甲")] == [TEAM_NAME]
 
     async def test_join_unknown_team(self, ctx):
@@ -329,14 +346,20 @@ class TestPlayerCommands:
         assert "已加入" in event.results[0]
         assert host.cooldown_manager.started == ["555:wish:random"]
 
-    async def test_cooldown_blocks_join(self, ctx):
+    async def test_cooldown_blocks_join_once_per_window(self, ctx):
         host, _, _, _ = ctx
         await _create_team(host)
         host.cooldown_manager.allowed = False
 
-        event = _Event("祈愿加入")
-        await _collect(host._wish_join_impl(event))
-        assert "冷却中" in event.results[0]
+        first = _Event("祈愿加入")
+        await _collect(host._wish_join_impl(first))
+        assert "冷却中" in first.results[0]
+        assert first.stopped is True
+
+        second = _Event("祈愿加入")
+        await _collect(host._wish_join_impl(second))
+        assert second.results == [], "同一个冷却窗口内第二次起静默"
+        assert second.stopped is True
 
 
 class TestAdminCommand:
@@ -404,8 +427,9 @@ class TestAdminCommand:
 
         event = _Event("祈愿管理 换人 乙 丙")
         await _collect(host._wish_admin_impl(event))
+        assert len(event.results) == 1, "换人播报与回执应合并成一条"
         assert "换成 丙" in event.results[0]
-        assert len(host.sent) == 1, "换人没有向群里播报"
+        assert host.sent == [], "命令路径不再单独发群播报"
         assert await db.get_player_statuses(GROUP, "name:乙") == []
         assert [s["status_name"] for s in await db.get_player_statuses(GROUP, "name:丙")] == [TEAM_NAME]
 
@@ -515,6 +539,27 @@ class TestSchedulerAndEvents:
         await host._wish_tick()
         assert len(host.sent) == 1
         assert TEAM_NAME in host.sent[0][1]
+
+    async def test_tick_merges_multiple_teams_into_one_message(self, ctx):
+        """同一轮里两支队伍都到提醒点：仍只发一条，而不是一队一条。"""
+        host, db, _, _ = ctx
+        await _create_team(host)
+        await _create_team(host, who="乙")
+        teams = await db.get_open_wish_teams(GROUP)
+        assert len(teams) == 2
+
+        for team in teams:
+            await db._db.execute(
+                "UPDATE wish_teams SET last_reminded_at = '2000-01-01 00:00:00' WHERE id = ?",
+                (team["team_id"],),
+            )
+        await db._db.commit()
+
+        host.sent.clear()
+        await host._wish_tick()
+        assert len(host.sent) == 1, "同一轮同一群应合并成一条"
+        for team in teams:
+            assert team["name"] in host.sent[0][1]
 
     async def test_tick_respects_group_access(self, ctx):
         host, db, _, config = ctx

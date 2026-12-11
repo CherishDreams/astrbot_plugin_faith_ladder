@@ -9,9 +9,9 @@ AstrBot 只扫描插件类自身的方法来注册指令，装饰器放进 mixin
 （`_resolve_self_player`，即 QQ 绑定），不用群名片兜底——否则把名片改成别人的
 玩家名就能替对方拿到状态。这与「赠送道具」一致。
 
-发送口径：回执回给触发者，播报发给全群。播报的**策略**（群访问控制静默）放在
-`_wish_broadcast`，**通道**放在 `_wish_send`（测试替换通道即可，不动策略）——
-与赌局同构。
+发送口径：回执与播报**合并成一条消息**发给触发者（播报在前、回执在后），
+一次操作不再连发两条。定时任务（缺人提醒/超时解散）仍走 `_wish_broadcast`，
+并先按群分组合并——同一轮调度里一个群最多发一条。
 """
 
 from __future__ import annotations
@@ -27,8 +27,9 @@ except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日
     import logging
     logger = logging.getLogger(__name__)
 
-from astrbot_plugin_faith_ladder.messages import COOLDOWN_MSG, PERMISSION_DENIED
-from astrbot_plugin_faith_ladder.text_utils import split_rename_pair
+from astrbot_plugin_faith_ladder.cooldown import cooldown_check
+from astrbot_plugin_faith_ladder.messages import PERMISSION_DENIED, WISH_COOLDOWN_MSG
+from astrbot_plugin_faith_ladder.text_utils import chunk_texts, split_rename_pair
 
 # 破坏性操作（清空）的二次确认口令，与「天梯榜管理 清空 确认」同一套约定
 CONFIRM_TOKEN = "确认"
@@ -92,22 +93,28 @@ def split_tail_int(rest: str, count: int = 1) -> Tuple[str, List[int]]:
     return " ".join(tokens), numbers
 
 
+def merge_wish_texts(outcome) -> str:
+    """把群播报与操作回执合成一条消息。
+
+    顺序固定为「播报在前、回执在后」：玩家先看到这件事对全群的影响，再看到
+    自己的操作结果；两者用空行隔开，避免上一条的结尾和下一条的标题粘在一起。
+    任何一段为空都直接跳过——空串不该在群里留一个空行。
+    """
+    parts = [str(t).strip() for t in (outcome.broadcasts or []) if str(t).strip()]
+    if outcome.reply and str(outcome.reply).strip():
+        parts.append(str(outcome.reply).strip())
+    return "\n\n".join(parts)
+
+
 class WishCommandsMixin:
     """祈愿试炼（组队）。"""
 
     # ── 发送与门槛 ──
 
     def _wish_group_enabled(self, group_id: str) -> bool:
-        """该群是否在 wish_groups 里（未列出 = 本群不开启）。"""
+        """该群是否在 wish_groups 里（未列出 = 本群不开启，指令静默）。"""
         groups = self._cfg("wish_groups") or []
         return str(group_id).strip() in {str(g).strip() for g in groups if str(g).strip()}
-
-    @staticmethod
-    def _wish_group_disabled_msg() -> str:
-        return (
-            "祈愿试炼未在本群开启。\n"
-            "诸神可在插件配置的 wish_groups 里加上本群号。"
-        )
 
     async def _wish_broadcast(self, group_id: str, texts) -> None:
         """播报的统一出口：被群访问控制排除的群一律不发。
@@ -152,16 +159,16 @@ class WishCommandsMixin:
             return None, UNBOUND_MSG
         return player, None
 
-    def _wish_cooldown_block(self, event: "AstrMessageEvent", action: str) -> Optional[str]:
-        """冷却判定；返回提示文案表示还在冷却中。"""
+    def _wish_cooldown_block(
+        self, event: "AstrMessageEvent", action: str
+    ) -> Tuple[bool, Optional[str]]:
+        """冷却判定；返回 `(是否拦截, 提示文案)`。
+
+        同一冷却窗口只提示一次：首次命中给出文案，之后返回 `(True, None)` 静默。
+        """
         seconds = self._wish_cooldown_seconds()
-        if seconds <= 0:
-            return None
         key = f"{event.get_sender_id()}:wish:{action}"
-        if self.cooldown_manager.check_cooldown(key, seconds):
-            return None
-        remaining = self.cooldown_manager.get_remaining(key, seconds)
-        return COOLDOWN_MSG.format(seconds=f"{remaining:.0f}")
+        return cooldown_check(self.cooldown_manager, key, seconds, WISH_COOLDOWN_MSG)
 
     def _wish_start_cooldown(self, event: "AstrMessageEvent", action: str) -> None:
         seconds = self._wish_cooldown_seconds()
@@ -169,20 +176,24 @@ class WishCommandsMixin:
             self.cooldown_manager.set_cooldown(f"{event.get_sender_id()}:wish:{action}")
 
     async def _wish_after_gate(self, event, action: str, call):
-        """闸门之后的公共骨架：群名单 → 冷却 → 强身份 → 调服务 → 播报 → 回执。
+        """闸门之后的公共骨架：群名单 → 冷却 → 强身份 → 调服务 → 合并一条回执。
 
+        群名单未启用与冷却的后续命中都**静默**（stop_event 防止 AI 代答）；
         闸门**不在这里**：每个 `*_impl` 必须自己第一行调 `self._gate(...)`（静态守卫
         会逐个体检查，见 tests/test_group_access.py）。`call` 是
         `async (group_id, player) -> WishOutcome`，各指令只提供这一小段。
         """
         group_id = self._get_group_id(event)
         if not self._wish_group_enabled(group_id):
-            yield event.plain_result(self._wish_group_disabled_msg())
+            logger.debug(f"[Wish] 群 {group_id} 未在 wish_groups，静默跳过")
+            self._stop_event_quietly(event)
             return
 
-        cooldown_msg = self._wish_cooldown_block(event, action)
-        if cooldown_msg:
-            yield event.plain_result(cooldown_msg)
+        blocked, cooldown_msg = self._wish_cooldown_block(event, action)
+        if blocked:
+            if cooldown_msg:
+                yield event.plain_result(cooldown_msg)
+            self._stop_event_quietly(event)
             return
 
         player, error = await self._wish_actor(event)
@@ -192,8 +203,9 @@ class WishCommandsMixin:
 
         self._wish_start_cooldown(event, action)
         outcome = await call(group_id, player)
-        await self._wish_broadcast(group_id, outcome.broadcasts)
-        yield event.plain_result(outcome.reply)
+        text = merge_wish_texts(outcome)
+        if text:
+            yield event.plain_result(text)
 
     # ── 玩家侧 ──
 
@@ -206,7 +218,8 @@ class WishCommandsMixin:
             return
         group_id = self._get_group_id(event)
         if not self._wish_group_enabled(group_id):
-            yield event.plain_result(self._wish_group_disabled_msg())
+            logger.debug(f"[Wish] 群 {group_id} 未在 wish_groups，静默跳过")
+            self._stop_event_quietly(event)
             return
 
         outcome = await self.wish_service.list_open(group_id)
@@ -221,7 +234,8 @@ class WishCommandsMixin:
             return
         group_id = self._get_group_id(event)
         if not self._wish_group_enabled(group_id):
-            yield event.plain_result(self._wish_group_disabled_msg())
+            logger.debug(f"[Wish] 群 {group_id} 未在 wish_groups，静默跳过")
+            self._stop_event_quietly(event)
             return
 
         capacity, error = parse_capacity(self._get_args(event, "祈愿组队"))
@@ -237,8 +251,9 @@ class WishCommandsMixin:
         outcome = await self.wish_service.create(
             group_id, player.player_id, player.player_name, capacity
         )
-        await self._wish_broadcast(group_id, outcome.broadcasts)
-        yield event.plain_result(outcome.reply)
+        text = merge_wish_texts(outcome)
+        if text:
+            yield event.plain_result(text)
 
     async def _wish_join_impl(self, event: "AstrMessageEvent"):
         """祈愿加入 [队名]。（注册在 main.py）"""
@@ -424,15 +439,26 @@ class WishCommandsMixin:
             yield event.plain_result(f"未识别的操作：{action}\n\n{WISH_ADMIN_USAGE}")
             return
 
-        await self._wish_broadcast(group_id, outcome.broadcasts)
-        yield event.plain_result(outcome.reply)
+        text = merge_wish_texts(outcome)
+        if text:
+            yield event.plain_result(text)
 
     # ── 调度与成员变动（由 main.py 注入调度器 / 事件总线）──
 
     async def _wish_tick(self) -> None:
-        """调度器每 30 秒调用一次：缺人提醒 + 超时解散。"""
+        """调度器每 30 秒调用一次：缺人提醒 + 超时解散。
+
+        同一轮里一个群可能有多支队伍到点（提醒/解散/判负），这里先按群分组再合并，
+        正常情况下一群只发一条；文案过长时按 `chunk_texts` 拆成尽量少的几条。
+        """
         service = getattr(self, "wish_service", None)
         if service is None:
             return
+        grouped: dict[str, list[str]] = {}
         for group_id, text in await service.tick():
-            await self._wish_broadcast(group_id, [text])
+            text = (text or "").strip()
+            if text:
+                grouped.setdefault(str(group_id), []).append(text)
+        for group_id, texts in grouped.items():
+            for chunk in chunk_texts(texts, sep="\n\n"):
+                await self._wish_broadcast(group_id, [chunk])

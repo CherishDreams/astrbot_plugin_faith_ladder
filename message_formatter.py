@@ -172,7 +172,7 @@ def format_help(config: dict) -> str:
     """Format the help message.
 
     段落按功能开关裁剪：被管理员关掉的那块不再出现在帮助里（关掉的功能
-    还列着一堆用不了的指令，玩家只会照着试一遍再被回「已被关闭」）。
+    还列着一堆用不了的指令，玩家只会照着试一遍再被静默忽略）。
     段落 → 开关的对应关系写在 `_help_sections` 里，与 `commands/gate.py`
     的 `ACTION_FEATURE` 保持同一套 feature 键。
     """

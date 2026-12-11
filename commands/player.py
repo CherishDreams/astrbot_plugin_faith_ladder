@@ -17,6 +17,7 @@ from astrbot_plugin_faith_ladder.text_utils import (
     CQ_CODE_RE, looks_like_mention_tail, strip_mentions, to_halfwidth,
 )
 
+from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import (
     OATH_COOLDOWN_MSG, PERMISSION_DENIED, PLAYER_NOT_FOUND,
 )
@@ -720,9 +721,13 @@ class PlayerCommandsMixin:
         cooldown_seconds = self._cfg("ladder_cooldown_seconds")
         user_id = str(event.get_sender_id())
         cd_key = f"{user_id}:oath"
-        if not self.cooldown_manager.check_cooldown(cd_key, cooldown_seconds):
-            remaining = self.cooldown_manager.get_remaining(cd_key, cooldown_seconds)
-            yield event.plain_result(OATH_COOLDOWN_MSG.format(seconds=f"{remaining:.0f}"))
+        blocked, cd_msg = cooldown_check(
+            self.cooldown_manager, cd_key, cooldown_seconds, OATH_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
             return
 
         args = self._get_args(event, "立誓")
@@ -759,12 +764,16 @@ class PlayerCommandsMixin:
             yield event.plain_result(PERMISSION_DENIED["god_only"])
             return
 
-        # Cooldown（参数校验通过后才占用）
+        # Cooldown（参数校验通过后才占用；同一窗口只提示一次）
         cooldown_seconds = self._cfg("ladder_cooldown_seconds")
         cd_key = f"{user_id}:oath"
-        if not self.cooldown_manager.check_cooldown(cd_key, cooldown_seconds):
-            remaining = self.cooldown_manager.get_remaining(cd_key, cooldown_seconds)
-            yield event.plain_result(OATH_COOLDOWN_MSG.format(seconds=f"{remaining:.0f}"))
+        blocked, cd_msg = cooldown_check(
+            self.cooldown_manager, cd_key, cooldown_seconds, OATH_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
             return
 
         args = self._get_args(event, "弃誓")

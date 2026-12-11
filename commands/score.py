@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import (
     BATCH_ALL_SUCCESS, BATCH_COOLDOWN_MSG, BATCH_PARTIAL_SKIP, PERMISSION_DENIED,
 )
@@ -95,9 +96,13 @@ class ScoreCommandsMixin:
         # 否则一条写错的指令会白白烧掉 600 秒冷却，改对了也发不出去）
         cooldown_seconds = self._cfg("ladder_cooldown_seconds")
         cd_key = f"{user_id}:batch"
-        if not self.cooldown_manager.check_cooldown(cd_key, cooldown_seconds):
-            remaining = self.cooldown_manager.get_remaining(cd_key, cooldown_seconds)
-            yield event.plain_result(BATCH_COOLDOWN_MSG.format(seconds=f"{remaining:.0f}"))
+        blocked, cd_msg = cooldown_check(
+            self.cooldown_manager, cd_key, cooldown_seconds, BATCH_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
             return
 
         # Extract text after command name

@@ -24,7 +24,7 @@ from astrbot_plugin_faith_ladder.item_utils import (
     format_item_display,
     extract_item_quantity,
 )
-from astrbot_plugin_faith_ladder.text_utils import render_template, to_halfwidth
+from astrbot_plugin_faith_ladder.text_utils import chunk_texts, render_template, to_halfwidth
 
 try:
     from astrbot.api import logger
@@ -1060,9 +1060,14 @@ class LadderService:
     ) -> int:
         """清理超时的待处理赠送，退回道具给发送方。返回退回数量。
         notify(group_id, text) 用于向原群发送超时通知，可选。
-        on_refunded(group_id, receiver_id) 用于让调用方清理自己的内存缓存，可选。"""
+        on_refunded(group_id, receiver_id) 用于让调用方清理自己的内存缓存，可选。
+
+        通知按群收集、循环结束后每群一次发出：同一轮里退回多件时不再一件一条，
+        文案过长再按 `chunk_texts` 拆成尽量少的几条。
+        """
         expired = await self.db.get_expired_pending_gifts(max_age_seconds)
         refunded = 0
+        notifications: Dict[str, List[str]] = {}
         for gift in expired:
             try:
                 items = gift["items"]
@@ -1085,15 +1090,19 @@ class LadderService:
                     f"({display})"
                 )
                 if notify:
-                    try:
-                        await notify(
-                            gift["group_id"],
-                            f"⏰ 赠送超时自动退回：{gift['sender_name']} → {gift['receiver_name']} 的 {display} 已退回发送方"
-                        )
-                    except Exception as e:
-                        logger.error(f"[GiftCleanup] 通知发送失败: {e}")
+                    notifications.setdefault(str(gift["group_id"]), []).append(
+                        f"⏰ 赠送超时自动退回：{gift['sender_name']} → {gift['receiver_name']} 的 {display} 已退回发送方"
+                    )
             except Exception as e:
                 logger.error(f"[GiftCleanup] 退回失败（{gift['sender_name']} -> {gift['receiver_name']}）: {e}")
+
+        if notify:
+            for group_id, lines in notifications.items():
+                for chunk in chunk_texts(lines, sep="\n"):
+                    try:
+                        await notify(group_id, chunk)
+                    except Exception as e:
+                        logger.error(f"[GiftCleanup] 通知发送失败: {e}")
         return refunded
 
     async def clear_items(self, group_id: str, player_name: str, raw_name: Optional[str] = None) -> Tuple[bool, str]:

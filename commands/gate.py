@@ -7,7 +7,8 @@
 
 1. 群访问控制：`group_access_mode` = off / blacklist / whitelist，未启用的群**静默**跳过
    （不回复、也不 stop_event，插件完全不插手该群的消息）
-2. 功能开关：`feature_*_enabled` 关掉时回一条明确的提示
+2. 功能开关：`feature_*_enabled` 关掉时**静默**跳过，并 `stop_event()` 阻止宿主
+   LLM 对同一条指令再补一句（否则“关闭的功能”仍会冒出 AI 回复）
 3. 状态阻断：玩家身上的状态带 `block_actions`（如「沉默」禁止祷词/赠送）时回提示
 
 `action` 是动作标识（见下面的 ACTION_* 表），由各实现体在调用闸门时传入。
@@ -18,8 +19,14 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
-from astrbot_plugin_faith_ladder.messages import STATUS_BLOCKED_MSG, feature_disabled_message
+from astrbot_plugin_faith_ladder.messages import FEATURE_LABELS, STATUS_BLOCKED_MSG
 from astrbot_plugin_faith_ladder.text_utils import to_halfwidth
+
+try:
+    from astrbot.api import logger
+except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日志
+    import logging
+    logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
@@ -113,14 +120,28 @@ class GateMixin:
             return group_key not in listed
         return group_key in listed
 
-    def _feature_blocked(self, action: Optional[str]) -> Optional[str]:
-        """功能开关判定：返回被关闭的功能提示，未关闭返回 None。"""
+    def _feature_disabled(self, action: Optional[str]) -> bool:
+        """动作对应的功能开关是否被关掉（不在表里的动作不受开关影响）。"""
         feature_key = ACTION_FEATURE.get(action or "")
         if not feature_key:
-            return None
-        if self._cfg(feature_key):
-            return None
-        return feature_disabled_message(feature_key)
+            return False
+        return not self._cfg(feature_key)
+
+    @staticmethod
+    def _stop_event_quietly(event: "AstrMessageEvent") -> None:
+        """静默拦截时顺手阻止后续/AI 回复。
+
+        不发任何消息时，若不 stop_event，宿主的 LLM 管线可能对同一条指令再答
+        一次——用户看到的就是“关闭的功能还在说话”。测试替身没有 stop_event 时
+        跳过；stop 本身失败也不影响静默（fail-open）。
+        """
+        stop = getattr(event, "stop_event", None)
+        if not callable(stop):
+            return
+        try:
+            stop()
+        except Exception as e:
+            logger.debug(f"[Gate] stop_event 失败，静默不受影响: {e}")
 
     async def _gate_actor_player(self, event: "AstrMessageEvent"):
         """闸门要判定的"发起人"玩家：QQ 绑定优先，回退名片宽松识别。
@@ -159,13 +180,19 @@ class GateMixin:
         """执行前的统一检查。
 
         返回 `(是否拦截, 提示文案)`；文案为 None 表示**静默**拦截（不回复任何内容）。
+        注意两种静默不同：群访问控制不抢事件（让其他插件/AI 正常处理）；
+        功能开关关闭则 stop_event（这是本插件的指令，关掉后不该再由 AI 代答）。
         """
         if self._group_access_blocked(self._get_group_id(event)):
             return True, None
 
-        feature_msg = self._feature_blocked(action)
-        if feature_msg:
-            return True, feature_msg
+        if self._feature_disabled(action):
+            feature_key = ACTION_FEATURE.get(action or "", "")
+            logger.debug(
+                f"[Gate] 「{FEATURE_LABELS.get(feature_key, feature_key)}」已关闭，静默跳过"
+            )
+            self._stop_event_quietly(event)
+            return True, None
 
         status_msg = await self._status_blocked(event, action)
         if status_msg:

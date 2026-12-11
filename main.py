@@ -74,7 +74,7 @@ except ImportError as e:
     "astrbot_plugin_faith_ladder",
     "custom",
     "双积分排名插件，登神之路+觐见之梯双榜展示，支持弃誓/立誓系统、批量录入、道具储物空间与赠送、祈愿试炼组队、QQ群管指令，文案取《诸神愚戏》原文用词，适用于社群活动积分管理。仅支持群聊使用。",
-    "3.9.9"
+    "3.9.10"
 )
 class FaithLadderPlugin(
     ScoreboardCommandsMixin,
@@ -232,6 +232,9 @@ class FaithLadderPlugin(
             - tuple ('image', bytes): image from bytes
             """
             try:
+                # 群访问控制：被排除的群“完全静默”，定时通知也不能漏出去
+                if self._group_access_blocked(str(group_id)):
+                    return
                 umo = self._resolve_umo(group_id)
                 if not umo:
                     logger.warning(f"未知会话标识，跳过向群 {group_id} 发送通知")

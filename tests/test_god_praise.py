@@ -9,7 +9,7 @@
 
 import contextlib
 
-from astrbot_plugin_faith_ladder.messages import GOD_PRAISE, feature_disabled_message
+from astrbot_plugin_faith_ladder.messages import GOD_PRAISE
 from astrbot_plugin_faith_ladder.models import VALID_FAITHS
 
 GROUP = "100"
@@ -144,9 +144,10 @@ class TestGateAppliesToGods:
     async def test_feature_disabled_blocks_praise(self, stubbed_astrbot):
         async with _plugin(feature_prayer_enabled=False) as p:
             await _add_god(p, faith="诞育")
-            replies, _ = await _pray(p, _Event(GOD, PRAYER_诞育))
+            replies, event = await _pray(p, _Event(GOD, PRAYER_诞育))
 
-            assert replies == [feature_disabled_message("feature_prayer_enabled")]
+            assert replies == []
+            assert event.stopped is True, "关闭态要阻止 AI 代答"
 
     async def test_group_not_in_trigger_list_is_silent(self, stubbed_astrbot):
         async with _plugin(prayer_trigger_groups=[]) as p:

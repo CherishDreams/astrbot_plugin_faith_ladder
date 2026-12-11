@@ -289,7 +289,8 @@ class AdminCommandsMixin:
 
         target_group = self._cfg("auto_whitelist_group")
         if not target_group:
-            yield event.plain_result("请先在 WebUI 配置 auto_whitelist_group（诸神自动同步群号）。")
+            # 关闭态静默：未配置同步群 = 功能未开启，不再回配置提示
+            self._stop_event_quietly(event)
             return
 
         try:

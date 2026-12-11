@@ -32,8 +32,14 @@ class _Host(ConfigMixin, GateMixin):
 
 
 class _Event:
+    def __init__(self):
+        self.stopped = False
+
     def get_sender_id(self):
         return "999"
+
+    def stop_event(self):
+        self.stopped = True
 
 
 def _host(**config):
@@ -48,7 +54,9 @@ class TestGroupAccessDecision:
 
     async def test_blacklist_blocks_listed_group_silently(self):
         host = _host(group_access_mode="blacklist", group_access_list=["100"])
-        assert await host._gate(_Event()) == (True, None), "被拦截时不带文案 = 静默"
+        event = _Event()
+        assert await host._gate(event) == (True, None), "被拦截时不带文案 = 静默"
+        assert event.stopped is False, "群访问控制不抢事件（与功能关闭不同）"
 
     async def test_blacklist_allows_other_groups(self):
         host = _host(group_access_mode="blacklist", group_access_list=["200"])

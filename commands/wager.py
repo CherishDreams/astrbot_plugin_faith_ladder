@@ -295,10 +295,8 @@ class WagerMixin:
             return
 
         if not self._wager_enabled():
-            yield event.plain_result(
-                "「神明的赌局」总开关未开启（配置项 wager_enabled）。\n"
-                "开启后即可用本指令在任何未被群访问控制排除的群里开局。"
-            )
+            # 关闭态静默：这是本插件的指令，不该再由 AI 代答
+            self._stop_event_quietly(event)
             return
 
         group_id = self._get_group_id(event)

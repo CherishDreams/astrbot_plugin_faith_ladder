@@ -552,10 +552,14 @@ class TestManualWagerCommand:
         def __init__(self, *args, **kwargs):
             super().__init__(*args, **kwargs)
             self.results = []
+            self.stopped = False
 
         def plain_result(self, text):
             self.results.append(text)
             return text
+
+        def stop_event(self):
+            self.stopped = True
 
     async def _run(self, host, event):
         return [r async for r in host._wager_open_impl(event)]
@@ -581,8 +585,10 @@ class TestManualWagerCommand:
 
     async def test_manual_open_needs_master_switch(self):
         host = _host(wager_enabled=False)
-        replies = await self._run(host, self._CmdEvent())
-        assert "总开关未开启" in replies[0]
+        event = self._CmdEvent()
+        replies = await self._run(host, event)
+        assert replies == [], "总开关关闭时静默"
+        assert event.stopped is True, "关闭态要阻止 AI 代答"
         assert host._wager_state() == {}
 
     async def test_manual_open_needs_permission(self):

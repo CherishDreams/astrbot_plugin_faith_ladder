@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import COOLDOWN_MSG, PERMISSION_DENIED
 
 
@@ -33,12 +34,16 @@ class ScoreboardCommandsMixin:
             yield event.plain_result(PERMISSION_DENIED["god_only"])
             return
 
-        # Cooldown check
+        # Cooldown check（同一冷却窗口只提示一次，之后静默）
         cooldown_seconds = self._cfg("ladder_cooldown_seconds")
         cd_key = f"{user_id}:ladder"
-        if not self.cooldown_manager.check_cooldown(cd_key, cooldown_seconds):
-            remaining = self.cooldown_manager.get_remaining(cd_key, cooldown_seconds)
-            yield event.plain_result(COOLDOWN_MSG.format(seconds=f"{remaining:.0f}"))
+        blocked, cd_msg = cooldown_check(
+            self.cooldown_manager, cd_key, cooldown_seconds, COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
             return
         self.cooldown_manager.set_cooldown(cd_key)
 
@@ -68,12 +73,16 @@ class ScoreboardCommandsMixin:
             yield event.plain_result(PERMISSION_DENIED["god_only"])
             return
 
-        # Cooldown check
+        # Cooldown check（同一冷却窗口只提示一次，之后静默）
         cooldown_seconds = self._cfg("ladder_cooldown_seconds")
         cd_key = f"{user_id}:pilgrimage"
-        if not self.cooldown_manager.check_cooldown(cd_key, cooldown_seconds):
-            remaining = self.cooldown_manager.get_remaining(cd_key, cooldown_seconds)
-            yield event.plain_result(COOLDOWN_MSG.format(seconds=f"{remaining:.0f}"))
+        blocked, cd_msg = cooldown_check(
+            self.cooldown_manager, cd_key, cooldown_seconds, COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
             return
         self.cooldown_manager.set_cooldown(cd_key)
 

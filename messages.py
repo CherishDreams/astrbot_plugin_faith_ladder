@@ -19,14 +19,17 @@ BATCH_ALL_SUCCESS = "结算完成，{count} 人积分已变更。"
 BATCH_PARTIAL_SKIP = "结算完成：{success} 人积分已变更，{skip} 人不在本宇宙，已略过。"
 
 # ========== 冷却消息 ==========
-# 统一放在这里，避免同一条提示在不同指令里各写一遍、改一处漏一处
+# 统一放在这里，避免同一条提示在不同指令里各写一遍、改一处漏一处。
+# 每个冷却窗口只在第一次被拦截时回一条，之后同一窗口内静默（见 cooldown.py）。
 COOLDOWN_MSG = "排行榜冷却中，请 {seconds} 秒后再试。"
 QUERY_COOLDOWN_MSG = "查询冷却中，请 {seconds} 秒后再试。"
 BATCH_COOLDOWN_MSG = "批量录入冷却中，请 {seconds} 秒后再试。"
 OATH_COOLDOWN_MSG = "冷却中，请 {seconds} 秒后再试。"
+WISH_COOLDOWN_MSG = "祈愿冷却中，请 {seconds} 秒后再试。"
 
-# ========== 功能开关（关闭时的提示） ==========
-# 配置键 → 给玩家看的名字。键名与 _conf_schema.json 的 feature_* 一一对应
+# ========== 功能开关 ==========
+# 配置键 → 给玩家看的名字。键名与 _conf_schema.json 的 feature_* 一一对应。
+# 关闭时指令静默跳过（见 commands/gate.py），这张表只用于日志留痕。
 FEATURE_LABELS = {
     "feature_gift_enabled": "道具赠送",
     "feature_inventory_enabled": "储物空间",
@@ -35,13 +38,6 @@ FEATURE_LABELS = {
     "feature_qq_admin_enabled": "群管指令",
     "feature_wish_enabled": "祈愿试炼",
 }
-
-FEATURE_DISABLED_MSG = "「{label}」功能已被管理员关闭。"
-
-
-def feature_disabled_message(feature_key: str) -> str:
-    """功能被关闭时的统一提示。"""
-    return FEATURE_DISABLED_MSG.format(label=FEATURE_LABELS.get(feature_key, feature_key))
 
 # ========== 状态阻断 ==========
 STATUS_BLOCKED_MSG = "你正处于「{status}」状态，暂时无法{action}。"

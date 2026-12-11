@@ -11,6 +11,7 @@ from astrbot_plugin_faith_ladder.message_formatter import (
     format_help,
     format_score_result,
 )
+from astrbot_plugin_faith_ladder.text_utils import chunk_texts
 
 
 class TestFormatLeaderboard:
@@ -252,3 +253,29 @@ class TestFormatHelpInitScores:
         text = format_help({})
         assert "登神之路 1000" in text
         assert "觐见之梯 100" in text
+
+
+class TestChunkTexts:
+    """合并播报时的分块：按条合并、不拆单条、空白条目丢弃。"""
+
+    def test_merges_under_limit(self):
+        assert chunk_texts(["a", "b", "c"]) == ["a\nb\nc"]
+
+    def test_skips_blank_entries(self):
+        assert chunk_texts(["a", "", None, "b"]) == ["a\nb"]
+
+    def test_splits_when_over_limit(self):
+        chunks = chunk_texts(["aaaa", "bbbb", "cccc"], limit=9)
+        assert chunks == ["aaaa\nbbbb", "cccc"]
+        assert all(len(c) <= 9 for c in chunks)
+
+    def test_long_single_text_stays_whole(self):
+        """单条本身超限时不从中间截断（截断会破坏文案）。"""
+        chunks = chunk_texts(["x" * 30, "y"], limit=10)
+        assert chunks == ["x" * 30, "y"]
+
+    def test_custom_separator(self):
+        assert chunk_texts(["甲", "乙"], limit=100, sep="\n\n") == ["甲\n\n乙"]
+
+    def test_empty_input(self):
+        assert chunk_texts([]) == []

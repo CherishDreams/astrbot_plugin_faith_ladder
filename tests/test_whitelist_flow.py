@@ -32,6 +32,7 @@ class _Event:
         self._self_id = self_id
         self.message_obj = _MessageObj(role, group_id, raw_message=notice)
         self.message_str = text
+        self.stopped = False
 
     def get_sender_id(self):
         return self._sender_id
@@ -41,6 +42,9 @@ class _Event:
 
     def plain_result(self, text):
         return text
+
+    def stop_event(self):
+        self.stopped = True
 
 
 def _notice(notice_type, group_id, user_id):
@@ -199,6 +203,15 @@ class TestPendingWriteGuard:
 
 class TestManualSyncGoesToPending:
     """同步不再直接授权：否则「同步白名单」一条命令就把全群封神，待审形同虚设。"""
+
+    async def test_sync_is_silent_when_not_configured(self, stubbed_astrbot):
+        """未配置 auto_whitelist_group = 功能未开启：不回提示，也不抢事件之外的 AI。"""
+        async with _plugin({"admin_ids": ["999"]}) as p:
+            event = _Event(text="同步白名单")
+            replies = [r async for r in p._sync_whitelist_impl(event)]
+
+            assert replies == []
+            assert event.stopped is True
 
     async def test_manual_sync_creates_pending_not_gods(self, stubbed_astrbot):
         async with _plugin(CONFIG) as p:

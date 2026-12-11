@@ -209,3 +209,32 @@ def to_halfwidth(text: str) -> str:
     """
     return unicodedata.normalize("NFKC", text or "")
 
+
+def chunk_texts(texts: Iterable[str], limit: int = 1200, sep: str = "\n") -> List[str]:
+    """把多条文案按长度上限合并成尽量少的块。
+
+    只做「整条搬运」：不会把一条文案从中间截断。超长单条会独占一块（它本身
+    已经超过上限，拆开反而会破坏文案），调用方自己保证单条不会长到发不出去。
+
+    为什么要合并：赠送超时/祈愿提醒原先一条一件、一条一队往外发，同一个人一次
+    处理多件时群里会被刷屏；合并后正常一轮一个群只发一条。上限存在的意义是
+    QQ 单条消息有长度限制——合并后超限会让整条发送失败，比多分几条更糟。
+    """
+    chunks: List[str] = []
+    current: List[str] = []
+    size = 0
+    for raw in texts or []:
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        extra = len(text) + (len(sep) if current else 0)
+        if current and size + extra > limit:
+            chunks.append(sep.join(current))
+            current, size = [text], len(text)
+        else:
+            current.append(text)
+            size += extra
+    if current:
+        chunks.append(sep.join(current))
+    return chunks
+
