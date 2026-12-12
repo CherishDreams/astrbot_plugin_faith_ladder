@@ -158,6 +158,21 @@ class TestBatchScoreParsing:
         assert results[1]["name"] == "Alice"
         assert results[2]["name"] == "幾點"
 
+    def test_parse_faith_points_only(self, service):
+        results, err = service.parse_batch_scores("【玩家：Alice】【信仰点+100】")
+        assert err is None
+        assert results[0]["faith_delta"] == 100
+
+    def test_parse_faith_points_negative_and_fullwidth(self, service):
+        results, err = service.parse_batch_scores("【玩家：Alice】【信仰点－20】")
+        assert err is None
+        assert results[0]["faith_delta"] == -20
+
+    def test_current_faith_points_tag_is_not_a_delta(self, service):
+        results, err = service.parse_batch_scores("【玩家：Alice】【当前信仰点：1128】")
+        assert err is not None
+        assert results == []
+
 
 class TestBatchScoreDB:
     """Integration tests for batch_add_scores() with real DB."""
@@ -212,3 +227,30 @@ class TestBatchScoreDB:
         success_count, details, skipped = await service.batch_add_scores("g1", [], "op1")
         assert success_count == 0
         assert skipped == []
+
+    @pytest.mark.asyncio
+    async def test_batch_add_faith_points_only(self, service):
+        await service.db.upsert_player("g1", "u1", "Alice")
+        parsed = [
+            {"name": "Alice", "ladder_delta": 0, "pilgrimage_delta": 0, "faith_delta": 100},
+        ]
+        success_count, details, skipped = await service.batch_add_scores("g1", parsed, "op1")
+        assert success_count == 1
+        assert skipped == []
+        alice = await service.db.get_player_by_name("g1", "Alice")
+        assert alice.faith_points == 100
+        assert alice.ladder_score == 1000, "纯信仰条目不应写 0/0 积分"
+        assert any("信仰点+100" in line for line in details)
+
+    @pytest.mark.asyncio
+    async def test_batch_add_faith_insufficient_keeps_other_data(self, service):
+        await service.db.upsert_player("g1", "u1", "Alice")
+        parsed = [
+            {"name": "Alice", "ladder_delta": 10, "pilgrimage_delta": 0, "faith_delta": -50},
+        ]
+        success_count, details, skipped = await service.batch_add_scores("g1", parsed, "op1")
+        assert success_count == 1
+        alice = await service.db.get_player_by_name("g1", "Alice")
+        assert alice.ladder_score == 1010
+        assert alice.faith_points == 0
+        assert any("信仰点不足" in line for line in details)

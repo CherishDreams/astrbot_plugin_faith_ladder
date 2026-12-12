@@ -179,12 +179,12 @@ class TestPrayerTextGuard:
     """
 
     def test_all_faiths_have_unique_eight_char_prayer(self):
-        from astrbot_plugin_faith_ladder.plugin_config import schema_default
+        from astrbot_plugin_faith_ladder.prayer_messages import PRAYER_TEXTS
         from astrbot_plugin_faith_ladder.text_utils import PRAYER_NORMALIZE_RE
 
         seen = {}
         for faith in VALID_FAITHS:
-            prayers = schema_default(f"prayer_text_{faith}") or []
+            prayers = PRAYER_TEXTS.get(faith) or []
             assert prayers, f"{faith} 没有祷词"
             for prayer in prayers:
                 normalized = PRAYER_NORMALIZE_RE.sub("", prayer)
@@ -195,25 +195,36 @@ class TestPrayerTextGuard:
                 )
                 seen[normalized] = faith
 
-    async def test_duplicate_prayer_only_later_faith_triggers(self, stubbed_astrbot):
-        """撞车时的实际行为：VALID_FAITHS 里靠后的信仰胜出，靠前的那个静默。"""
-        async with _plugin(prayer_text_湮灭=[PRAYER_诞育]) as p:
+    async def test_duplicate_prayer_only_later_faith_triggers(self, stubbed_astrbot, monkeypatch):
+        """撞车时的实际行为：字典里靠后的信仰胜出，靠前的那个静默。"""
+        import astrbot_plugin_faith_ladder.commands.prayer as prayer_mod
+        from astrbot_plugin_faith_ladder.prayer_messages import PRAYER_TEXTS
+
+        monkeypatch.setattr(
+            prayer_mod, "PRAYER_TEXTS",
+            {**PRAYER_TEXTS, "湮灭": [PRAYER_诞育]},
+        )
+        async with _plugin() as p:
             await _add_god(p, faith="诞育")
             replies, _ = await _pray(p, _Event(GOD, PRAYER_诞育))
 
             assert replies == [], "诞育（靠前）被湮灭（靠后）覆盖，不该触发"
 
-    async def test_cache_build_warns_on_collision_and_empty(self, stubbed_astrbot, caplog):
+    async def test_cache_build_warns_on_collision_and_empty(self, stubbed_astrbot, caplog, monkeypatch):
         """静默失效必须留痕：撞车与空祷词在建表时各告警一条，否则没人知道该信仰废了。"""
         import logging
+        import astrbot_plugin_faith_ladder.commands.prayer as prayer_mod
+        from astrbot_plugin_faith_ladder.prayer_messages import PRAYER_TEXTS
+
+        monkeypatch.setattr(
+            prayer_mod, "PRAYER_TEXTS",
+            {**PRAYER_TEXTS, "湮灭": [PRAYER_诞育], "命运": []},
+        )
 
         with caplog.at_level(logging.WARNING):
-            async with _plugin(
-                prayer_text_湮灭=[PRAYER_诞育],   # 与诞育撞车
-                prayer_text_命运=[],              # 配空
-            ):
+            async with _plugin():
                 pass
 
         logged = [r.getMessage() for r in caplog.records]
         assert any("同时配给了" in m and "诞育" in m and "湮灭" in m for m in logged), logged
-        assert any("prayer_text_命运 为空" in m for m in logged), logged
+        assert any("命运 的祷词为空" in m for m in logged), logged

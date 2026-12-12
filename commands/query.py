@@ -13,8 +13,14 @@ from __future__ import annotations
 import random
 from typing import TYPE_CHECKING, Optional
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
-from astrbot_plugin_faith_ladder.messages import PLAYER_NOT_FOUND, QUERY_COOLDOWN_MSG
+from astrbot_plugin_faith_ladder.messages import (
+    INVENTORY_COOLDOWN_MSG,
+    INVENTORY_EASTER_EGG_MESSAGES,
+    PLAYER_NOT_FOUND,
+    QUERY_COOLDOWN_MSG,
+)
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
@@ -87,20 +93,22 @@ class QueryCommandsMixin:
                 return
             target_name = self_player.player_name
 
-        cooldown_seconds = self._cfg("query_cooldown_seconds")
-        cd_key = f"{user_id}:query"
-        blocked, cd_msg = cooldown_check(
-            self.cooldown_manager, cd_key, cooldown_seconds, QUERY_COOLDOWN_MSG
-        )
-        if blocked:
-            if cd_msg:
-                yield event.plain_result(cd_msg)
-            self._stop_event_quietly(event)
-            return
-        self.cooldown_manager.set_cooldown(cd_key)
+        # 诸神/管理员与批量查询不受冷却限制；普通玩家按人计 600s
+        if not has_perm:
+            cooldown_seconds = self._cfg("query_cooldown_seconds")
+            cd_key = f"{user_id}:query"
+            blocked, cd_msg = cooldown_check(
+                self.cooldown_manager, cd_key, cooldown_seconds, QUERY_COOLDOWN_MSG
+            )
+            if blocked:
+                if cd_msg:
+                    yield event.plain_result(cd_msg)
+                self._stop_event_quietly(event)
+                return
+            self.cooldown_manager.set_cooldown(cd_key)
 
-        init_ladder = self._cfg("init_ladder_score")
-        init_pilgrimage = self._cfg("init_pilgrimage_score")
+        init_ladder = constants.INIT_LADDER_SCORE
+        init_pilgrimage = constants.INIT_PILGRIMAGE_SCORE
 
         # 批量查询模式
         if target_names:
@@ -164,9 +172,22 @@ class QueryCommandsMixin:
                 return
             names = [self_player.player_name]
 
-            # 储物空间彩蛋：非诸神查自己时可能触发，命中后由 DB 里的窗口续着
+            # 查询储物空间与「查询」共用冷却时长，但各记各的窗口（键不同）
+            cooldown_seconds = self._cfg("query_cooldown_seconds")
+            cd_key = f"{user_id}:inventory"
+            blocked, cd_msg = cooldown_check(
+                self.cooldown_manager, cd_key, cooldown_seconds, INVENTORY_COOLDOWN_MSG
+            )
+            if blocked:
+                if cd_msg:
+                    yield event.plain_result(cd_msg)
+                self._stop_event_quietly(event)
+                return
+            self.cooldown_manager.set_cooldown(cd_key)
+
+            # 储物空间彩蛋：非诸神查自己时独立掷骰，命中即回一条
             if self._cfg("inventory_easter_egg_enabled"):
-                egg = await self._inventory_easter_egg_reply(group_id, self_player.player_id)
+                egg = self._inventory_easter_egg_reply()
                 if egg is not None:
                     yield event.plain_result(egg)
                     return
@@ -194,39 +215,13 @@ class QueryCommandsMixin:
         yield event.plain_result(text)
         event.stop_event()
 
-    async def _inventory_easter_egg_reply(
-        self, group_id: str, player_id: str
-    ) -> Optional[str]:
-        """储物空间彩蛋：返回要回复的文案；不该触发时返回 None。
+    def _inventory_easter_egg_reply(self) -> Optional[str]:
+        """储物空间彩蛋：每次查询独立掷骰，命中返回一条内置文案，否则 None。
 
-        两段判定的顺序就是这个功能的行为契约：
-        1. 先看该玩家有没有**未过期的窗口**——有就重放当初那条文案。窗口内不再掷骰，
-           否则"命中后持续 N 秒"只是把 5% 变成 5%×5%；也不续期，到期时间固定在
-           触发那一刻，否则玩家越查越拿不回自己的道具。
-        2. 没有窗口才掷骰。文案池为空时直接跳过（`random.choice` 会抛 IndexError，
-           空列表属于"静默失效"的既有约定）；命中后落窗口。
-
-        `hold_seconds <= 0` 表示整个持续窗口机制不启用：既不读旧窗口（改配置立刻
-        生效，不用等已存在的窗口自然到期），也不落新窗口，退化成"只有命中那一次
-        显示"的老行为。
-
-        文案与概率、时长都在 `_conf_schema.json` 的 default 里，这里不重复一份。
+        3.10.1 起取消持续窗口：不再读写数据库，也不再重放同一条。
         """
-        hold_seconds = self._cfg("inventory_easter_egg_hold_seconds")
-        if hold_seconds > 0:
-            held = await self.db_manager.get_active_inventory_easter_egg(group_id, player_id)
-            if held is not None:
-                return held
-
-        messages = self._cfg("inventory_easter_egg_messages")
-        if not messages:
+        if not INVENTORY_EASTER_EGG_MESSAGES:
             return None
         if random.random() >= self._cfg("inventory_easter_egg_probability"):
             return None
-
-        message = random.choice(messages)
-        if hold_seconds > 0:
-            await self.db_manager.set_inventory_easter_egg(
-                group_id, player_id, message, hold_seconds
-            )
-        return message
+        return random.choice(INVENTORY_EASTER_EGG_MESSAGES)

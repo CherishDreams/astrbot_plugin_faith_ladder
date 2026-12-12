@@ -1,70 +1,4 @@
 {
-  "cmd_ladder": {
-    "description": "天梯榜指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "天梯榜"
-  },
-  "cmd_pilgrimage": {
-    "description": "觐见榜指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "觐见榜"
-  },
-  "cmd_query": {
-    "description": "查询指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "查询"
-  },
-  "cmd_add_score": {
-    "description": "录入积分指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "录入积分"
-  },
-  "cmd_set_class": {
-    "description": "设置职业指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "设置职业"
-  },
-  "cmd_register_player": {
-    "description": "录入玩家指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "录入玩家"
-  },
-  "cmd_register_faith": {
-    "description": "信仰注册指令名（玩家凭群名片自助录入；仅影响帮助文案与祷词前缀过滤，指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "信仰注册"
-  },
-  "cmd_admin": {
-    "description": "管理指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "天梯榜管理"
-  },
-  "cmd_whitelist": {
-    "description": "白名单指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "白名单"
-  },
-  "cmd_help": {
-    "description": "帮助指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "天梯榜帮助"
-  },
-  "cmd_batch_add_score": {
-    "description": "批量录入指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "批量录入"
-  },
   "admin_ids": {
     "description": "管理员用户ID列表（唯一的插件管理权限来源）",
     "hint": "填 QQ 号，多个用英文逗号分隔。管理员拥有全部权限。注意：群主/群管理员不是管理员，他们只有诸神级权限（不能用白名单、不能清空/重置）。",
@@ -90,9 +24,15 @@
       "type": "string"
     }
   },
+  "auto_whitelist_group": {
+    "description": "待审群号（该群成员入群时进入待审名单，需管理员确认后才成为诸神；退群自动移除）",
+    "hint": "填群号：该群成员入群先进待审（不授权），用「白名单 待审 / 通过 / 全部通过」确认；退群自动移除；留空表示关闭（「同步白名单」也静默）。",
+    "type": "string",
+    "default": ""
+  },
   "feature_gift_enabled": {
     "description": "启用道具赠送（赠送道具 / 接受道具 / 拒绝道具）",
-    "hint": "关闭后这三条指令静默不回复（也不会让 AI 代答）；诸神的赐予/收回/清除道具不受影响，避免管理员把自己锁死。",
+    "hint": "关闭后这三条指令静默不回复（也不会让 AI 代答）；诸神的赐予/收回/清除道具不受影响，避免管理员把自己锁死。发起赠送按实际道具等级收信仰点手续费（C10/B20/A30/S40/SS50/SSS60 每件，不退还），无等级不可赠送。",
     "type": "bool",
     "default": true
   },
@@ -120,428 +60,35 @@
     "type": "bool",
     "default": true
   },
-  "quote_reply_enabled": {
-    "description": "指令回复引用原消息（查询/录入玩家/信仰注册/设置职业/立誓/录入积分/弃誓/赐予道具/收回道具/赠送道具/接受道具/拒绝道具/天梯榜管理/天梯榜帮助）",
-    "hint": "开启后这些指令的回复会引用触发它的那条消息，便于在刷屏的群里对上号。关闭后与旧版行为完全一致。榜单的合并转发与定时播报没有可引用的触发消息，不受此开关影响；取不到消息 id 时也会自动退回普通回复。",
-    "type": "bool",
-    "default": true
-  },
-  "ladder_display_limit": {
-    "description": "排行榜显示人数上限",
-    "hint": "只影响榜单显示多少名，不影响数据与名次计算。",
-    "type": "int",
-    "default": 10
-  },
-  "leaderboard_min_ladder_score": {
-    "description": "天梯榜（排行榜）分数门槛：登神之路低于该分的玩家不上榜，填 0 表示不过滤",
-    "hint": "默认 1100：低于该分不上榜。填 0 = 所有人都上榜，填 1000 = 刚录入的玩家也能上榜。",
-    "type": "int",
-    "default": 1100
-  },
-  "query_cooldown_seconds": {
-    "description": "查询指令冷却时间（秒）",
-    "hint": "针对「查询」指令；同一个冷却窗口内只在第一次被拦时回一条「冷却中」，之后静默，冷却结束再恢复正常。填 0 表示不限制。",
-    "type": "int",
-    "default": 5
-  },
-  "ladder_cooldown_seconds": {
-    "description": "天梯榜/觐见榜指令冷却时间（秒）",
-    "hint": "针对「天梯榜/觐见榜」，同时用于「批量录入」以及立誓/弃誓的冷却。同一个冷却窗口内只在第一次被拦时回一条提示，之后静默。",
-    "type": "int",
-    "default": 600
-  },
-  "leaderboard_cache_seconds": {
-    "description": "榜单结果缓存时间（秒）",
-    "hint": "插件内任何改分/录入/改名/改信仰操作都会立即失效对应群的缓存，所以这里只影响“没有任何写入时的兜底新鲜度”；填 0 表示不缓存（每次查库）。",
-    "type": "int",
-    "default": 120
-  },
-  "tier_thresholds": {
-    "description": "位阶阈值（登神之路分数，升序，共 9 阶）",
-    "hint": "分数低于第一项时也归入最低阶；改数量与 tier_marks 保持一致即可（少配的徽记沿用最后一个）。",
-    "type": "list",
-    "default": [0, 1000, 1100, 1300, 1600, 2000, 2600, 3500, 5000]
-  },
-  "tier_marks": {
-    "description": "位阶徽记（与阈值一一对应，纯符号）",
-    "hint": "默认 ☽☿♀♁♂♃♄♅☉（从低到高）。这里只放符号、不写中文阶名；换成 ✦Ⅰ… 之类也可以。",
-    "type": "list",
-    "default": ["☽", "☿", "♀", "♁", "♂", "♃", "♄", "♅", "☉"]
-  },
-  "wager_enabled": {
-    "description": "启用「神明的赌局」（默认关闭）",
-    "hint": "开启后按间隔在指定群抛出限时赌局；开奖可能是兑现、嘲弄或嘴上反悔（不影响真实分数）。关闭时手动「赌局」也静默不回复。",
-    "type": "bool",
-    "default": false
-  },
-  "wager_groups": {
-    "description": "启用赌局的群号列表（留空则不在任何群开局）",
-    "hint": "与祷词触发群列表相互独立，可以只在一部分群玩。",
-    "type": "list",
-    "default": []
-  },
-  "wager_interval_minutes": {
-    "description": "赌局间隔（分钟）",
-    "hint": "同一群两次开局之间的最短间隔，最小 1 分钟。",
-    "type": "int",
-    "default": 30
-  },
-  "wager_jitter_minutes": {
-    "description": "开局时间的随机抖动（分钟）",
-    "hint": "开局按 UTC 时间等分点对齐（如间隔 30 分钟 → 每小时 :00 与 :30），再随机延后 0~N 分钟；填 0 表示正好卡在等分点。超过间隔时按间隔上限收敛。",
-    "type": "int",
-    "default": 5
-  },
-  "wager_quiet_start_hour": {
-    "description": "静默时段起点（本地时间，0~23）",
-    "hint": "这段时间内不会开局；落到这段时间里的开局会顺延到静默结束。与「静默时段终点」相同时表示不静默（全天可开）。",
-    "type": "int",
-    "default": 0
-  },
-  "wager_quiet_end_hour": {
-    "description": "静默时段终点（本地时间，0~23，不含该点）",
-    "hint": "默认 0~8 即凌晨到早上八点不打扰；也支持跨夜区间（如起点 23、终点 7）。",
-    "type": "int",
-    "default": 8
-  },
-  "wager_duration_seconds": {
-    "description": "赌局时限（秒）",
-    "hint": "入局窗口长度，最小按 5 秒处理。",
-    "type": "int",
-    "default": 60
-  },
-  "wager_score_enabled": {
-    "description": "赌局是否真的改分（默认关闭，只出文案）",
-    "hint": "关闭时开奖只发文案并注明不影响实际分数；开启后只有「兑现」结果会给赢家加分。",
-    "type": "bool",
-    "default": false
-  },
-  "wager_reward": {
-    "description": "赌局兑现时给赢家的觐见分",
-    "hint": "仅在 wager_score_enabled 打开时生效。",
-    "type": "int",
-    "default": 3
-  },
-  "wager_messages_none": {
-    "description": "赌局无人入局台词池（留空使用内置；按神明可用 wager_messages_none_欺诈 覆盖）",
-    "hint": "可用占位符 {god} {winner} {seconds} {action} {reward}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wager_messages_tease": {
-    "description": "赌局反悔台词池（留空使用内置；按神明可用 wager_messages_tease_欺诈 覆盖）",
-    "hint": "可用占位符 {god} {winner} {seconds} {action} {reward}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wager_messages_lose": {
-    "description": "赌局嘲弄台词池（留空使用内置；按神明可用 wager_messages_lose_欺诈 覆盖）",
-    "hint": "可用占位符 {god} {winner} {seconds} {action} {reward}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wager_messages_win": {
-    "description": "赌局兑现台词池（留空使用内置；按神明可用 wager_messages_win_欺诈 覆盖）",
-    "hint": "可用占位符 {god} {winner} {seconds} {action} {reward}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wager_messages_announce": {
-    "description": "赌局开局台词池（留空使用内置；按神明可用 wager_messages_announce_欺诈 覆盖）",
-    "hint": "可用占位符 {god} {winner} {seconds} {action} {reward}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
   "feature_wish_enabled": {
     "description": "启用祈愿试炼（组队：祈愿 / 祈愿组队 / 祈愿加入 / 祈愿退出 / 祈愿我的 / 祈愿随机 / 祈愿管理）",
     "hint": "关闭后这一组玩家指令静默不回复（「祈愿管理」仍可用，便于收拾遗留队伍）。",
     "type": "bool",
     "default": true
   },
-  "cmd_wish": {
-    "description": "祈愿大厅指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "祈愿"
+  "quote_reply_enabled": {
+    "description": "指令回复引用原消息（查询/录入玩家/信仰注册/设置职业/立誓/录入积分/弃誓/赐予道具/收回道具/赠送道具/接受道具/拒绝道具/天梯榜管理/天梯榜帮助）",
+    "hint": "开启后这些指令的回复会引用触发它的那条消息，便于在刷屏的群里对上号。关闭后与旧版行为完全一致。榜单的合并转发与定时播报没有可引用的触发消息，不受此开关影响；取不到消息 id 时也会自动退回普通回复。",
+    "type": "bool",
+    "default": true
   },
-  "cmd_wish_admin": {
-    "description": "祈愿管理指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "祈愿管理"
+  "prayer_score_enabled": {
+    "description": "祷词是否真实改动觐见分。关闭时（默认）只展示随机结果并提示不影响实际分数；开启后按固定区间真实计入觐见分（命中自己信仰 -2~2，渎神 -2~0）",
+    "hint": "关闭时玩家仍能看到随机结果与文案，但分数不变（回复里会注明）。分值区间已固定为代码常量，不再提供配置。",
+    "type": "bool",
+    "default": false
   },
-  "wish_groups": {
-    "description": "启用祈愿试炼的群号列表（留空则不在任何群启用）",
-    "hint": "与祷词触发群、赌局群列表相互独立；未列出的群里这些玩家指令静默不回复（「祈愿管理」仍可用）。",
-    "type": "list",
-    "default": [],
-    "items": {
-      "type": "string"
-    }
-  },
-  "wish_default_capacity": {
-    "description": "祈愿组队未指定人数时的默认队伍人数",
-    "hint": "玩家唯一能定的是人数（队名由系统生成）。小群把它调小，否则永远凑不满。",
-    "type": "int",
-    "default": 6
-  },
-  "wish_max_capacity": {
-    "description": "单支队伍的人数上限",
-    "hint": "祈愿组队 [人数] 超过这个值会被拒绝；最小按 2 人处理（一人成不了试炼）。",
-    "type": "int",
-    "default": 12
-  },
-  "wish_name_max_length": {
-    "description": "队名最大长度（字符）",
-    "hint": "队名由系统生成（如「09月28日祈愿试炼」，同日第 2 支会加序号），只有诸神能用「祈愿管理 重命名」改动，改名时超过该长度会被拒绝。",
-    "type": "int",
-    "default": 16
-  },
-  "wish_status_days": {
-    "description": "发车后成员状态（以队名命名）的持续天数",
-    "hint": "同时决定名额归属日期 = 发起日 + 该天数，所以改它会让星期名额规则整体平移。",
-    "type": "int",
-    "default": 3
-  },
-  "wish_status_keep": {
-    "description": "同一玩家最多保留几条队伍状态（超出的按到期时间从早到晚裁掉）",
-    "hint": "防止查询里的状态列表被历次组队无限撑长；诸神手工加的状态不受此限制。",
-    "type": "int",
-    "default": 3
-  },
-  "wish_list_limit": {
-    "description": "本群同时允许的招募中队伍数（同时是大厅展示上限）",
-    "hint": "达到上限后发起会被拒绝（不会出现「大厅里看不见的队伍」）。默认容量 6 时覆盖 12 人。",
-    "type": "int",
-    "default": 2
-  },
-  "wish_broadcast_throttle_seconds": {
-    "description": "同一人在同一群重复发起时的播报节流窗口（秒，0 = 不节流）",
-    "hint": "只压播报、不压动作：发起照常成功，只是窗口内不再往群里发第二条。防的是反复「发起→解散」刷屏；正常玩家几乎碰不到（60 秒内第二次发起必须先主动解散自己那支队）。",
-    "type": "int",
-    "default": 60
-  },
-  "wish_weekly_limits": {
-    "description": "名额表：周一…周日各允许成功发车的队伍数（0 = 该日期不安排试炼）",
-    "hint": "索引按「队名里那个日期」的星期取，而队名日期 = 发起日 + wish_status_days，所以默认 [1,1,0,1,1,0,2] 的实际效果是「周三与周日不能发起、周四 2 支、其余 1 支」，每周最多 6 次发车。这是唯一的配额：只有成功发车才占用、解散即释放；临时多办一场用「祈愿管理 加开」。",
-    "type": "list",
-    "default": [1, 1, 0, 1, 1, 0, 2]
-  },
-  "wish_reminder_minutes": {
-    "description": "招募中队伍的缺人提醒间隔（分钟，0 = 不提醒）",
-    "hint": "只对招募中的队伍生效；提醒由调度器每 30 秒检查一次，同一窗口只会提醒一次。",
-    "type": "int",
-    "default": 15
-  },
-  "wish_disband_minutes": {
-    "description": "招募等待上限（分钟，0 = 不自动解散）",
-    "hint": "超时未满员的队伍自动解散并播报（空队不播报）。解散按发起时间扫库，插件重启后照样生效。",
-    "type": "int",
-    "default": 45
-  },
-  "wish_history_retention_days": {
-    "description": "已结束队伍记录的保留天数",
-    "hint": "每天清理一次；「祈愿管理 已解散」只能看到保留期内的记录，招募中的队伍不受影响。",
-    "type": "int",
-    "default": 7
-  },
-  "wish_cooldown_seconds": {
-    "description": "祈愿加入 / 退出 / 随机的冷却时间（秒）",
-    "hint": "这是「加入/退出/随机」这三条指令的冷却；同一个冷却窗口内只在第一次被拦时回一条提示，之后静默。发起另有同人播报节流（wish_broadcast_throttle_seconds）。填 0 表示不限制。",
-    "type": "int",
-    "default": 3
-  },
-  "wish_messages_open": {
-    "description": "祈愿试炼 · 发起播报文案池（留空使用内置）",
-    "hint": "可用占位符 {team} {leader} {count} {capacity} {missing}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wish_messages_remind": {
-    "description": "祈愿试炼 · 缺人提醒文案池（留空使用内置）",
-    "hint": "可用占位符 {team} {count} {capacity} {missing} {minutes}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wish_messages_depart": {
-    "description": "祈愿试炼 · 发车播报文案池（留空使用内置）",
-    "hint": "可用占位符 {team} {members} {days} {leader}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wish_messages_voided": {
-    "description": "祈愿试炼 · 名额被占、未能成行的播报文案池（留空使用内置）",
-    "hint": "可用占位符 {team} {members} {slot}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wish_messages_timeout": {
-    "description": "祈愿试炼 · 超时解散的播报文案池（留空使用内置）",
-    "hint": "可用占位符 {team} {count} {capacity}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
-  },
-  "wish_messages_swap": {
-    "description": "祈愿试炼 · 诸神换人的播报文案池（留空使用内置）",
-    "hint": "可用占位符 {team} {out} {in}；填了就替换整个内置池。",
-    "type": "list",
-    "default": []
+  "inventory_easter_egg_enabled": {
+    "description": "是否启用储物空间查询彩蛋",
+    "hint": "只在非诸神查询自己的储物空间时可能触发；每次查询独立掷骰，命中即回一条内置彩蛋文案。",
+    "type": "bool",
+    "default": false
   },
   "auto_backup_enabled": {
     "description": "启用自动备份",
-    "hint": "每天首次运行时把数据库备份到插件数据目录的 backups/ 下。",
+    "hint": "每天首次运行时把数据库备份到插件数据目录的 backups/ 下；保留 7 天（固定）。",
     "type": "bool",
     "default": true
-  },
-  "backup_retention_days": {
-    "description": "备份保留天数",
-    "hint": "超过天数的备份会被自动删除；最小按 1 天处理（填 0 不会删掉刚生成的备份）。",
-    "type": "int",
-    "default": 7
-  },
-  "player_name_max_length": {
-    "description": "玩家名最大长度（字符）",
-    "hint": "录入玩家与改名时超过该长度会被拒绝。",
-    "type": "int",
-    "default": 20
-  },
-  "allow_negative_scores": {
-    "description": "是否允许录入负分",
-    "hint": "关闭后「录入积分」不接受负分。",
-    "type": "bool",
-    "default": true
-  },
-  "score_history_retention_days": {
-    "description": "积分历史记录保留天数（超过自动清理）",
-    "hint": "积分历史表会随录入无限增长，这里控制保留天数（每天清理一次）。",
-    "type": "int",
-    "default": 90
-  },
-  "init_ladder_score": {
-    "description": "录入玩家时默认登神之路分",
-    "hint": "录入玩家未指定分数时使用。注意榜单门槛默认 1100，用默认初始分的新玩家不会出现在榜上。",
-    "type": "int",
-    "default": 1000
-  },
-  "init_pilgrimage_score": {
-    "description": "录入玩家时默认觐见分",
-    "hint": "录入玩家未指定第二个分数时使用。",
-    "type": "int",
-    "default": 100
-  },
-  "cmd_abandon_oath": {
-    "description": "弃誓指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "弃誓"
-  },
-  "cmd_take_oath": {
-    "description": "立誓指令名（仅影响帮助文案与祷词前缀过滤；指令本身在代码中注册，改名需改代码）",
-    "hint": "这里只影响帮助文案与「哪些消息算指令」的判断；指令真正注册用的名字在代码里，改名需同时改 main.py 的 @filter.command。",
-    "type": "string",
-    "default": "立誓"
-  },
-  "oath_text_诞育": {
-    "description": "诞育信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了诞育之誓。生命的前奏不再为你响起，万物的起源不再认得你"
-  },
-  "oath_text_繁荣": {
-    "description": "繁荣信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了繁荣之誓。生命的高潮退去，心神的丰茂不再为你生长"
-  },
-  "oath_text_死亡": {
-    "description": "死亡信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了死亡之誓。【生命】命途的第三神不再记你的名字，灵魂无处安息"
-  },
-  "oath_text_污堕": {
-    "description": "污堕信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了污堕之誓。【沉沦】命途的第一神收回了手，深渊不再接纳你"
-  },
-  "oath_text_腐朽": {
-    "description": "腐朽信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了腐朽之誓。沉沦的高潮翻过你这一页，宇宙的终墓不再为你留位"
-  },
-  "oath_text_湮灭": {
-    "description": "湮灭信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了湮灭之誓。沉沦的尾声不再有你的声音，连灰烬都不留"
-  },
-  "oath_text_秩序": {
-    "description": "秩序信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了秩序之誓。文明的序幕不再为你掀开，法则之内已无你的位置"
-  },
-  "oath_text_真理": {
-    "description": "真理信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了真理之誓。【文明】命途的第二神收起了那一页，你再也看不清本质"
-  },
-  "oath_text_战争": {
-    "description": "战争信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了战争之誓。纷争不再向你敞开，血与火不再眷顾你"
-  },
-  "oath_text_混乱": {
-    "description": "混乱信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了混乱之誓。混沌的序幕合拢，无序的癫狂不再为你而起"
-  },
-  "oath_text_痴愚": {
-    "description": "痴愚信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了痴愚之誓。【混沌】命途的第二神移开了视线，你的愚行再无人看"
-  },
-  "oath_text_沉默": {
-    "description": "沉默信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了沉默之誓。寰宇无音，你连被遗忘的资格都没有"
-  },
-  "oath_text_记忆": {
-    "description": "记忆信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了记忆之誓。忠实记录一切的那位翻过了你这一页，铭刻化为空白"
-  },
-  "oath_text_时间": {
-    "description": "时间信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了时间之誓。精准与守时不再为你停留，此刻化为永恒的空"
-  },
-  "oath_text_欺诈": {
-    "description": "欺诈信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了欺诈之誓。真伪不再分，命途不再回应你的低语"
-  },
-  "oath_text_命运": {
-    "description": "命运信仰弃誓文本（按具体信仰匹配；玩家无具体信仰时用默认文案）",
-    "hint": "可用占位符 {name}；留空则使用内置兜底文案。玩家名片里只有命途（无具体信仰）时也会走内置文案。",
-    "type": "string",
-    "default": "{name}碎了命运之誓。【虚无】命途的第二神收回了骰子，命线不再为你转动"
-  },
-  "auto_whitelist_group": {
-    "description": "待审群号（该群成员入群时进入待审名单，需管理员确认后才成为诸神；退群自动移除）",
-    "hint": "填群号：该群成员入群先进待审（不授权），用「白名单 待审 / 通过 / 全部通过」确认；退群自动移除；留空表示关闭（「同步白名单」也静默）。",
-    "type": "string",
-    "default": ""
   },
   "prayer_trigger_groups": {
     "description": "启用祷词触发觐见分变动的群号列表（留空则不启用此功能）",
@@ -552,131 +99,26 @@
       "type": "string"
     }
   },
-  "prayer_score_enabled": {
-    "description": "祷词是否真实改动觐见分。关闭时（默认）只展示随机结果并提示不影响实际分数；开启后按下方配置的分值区间真实计入觐见分",
-    "hint": "关闭时玩家仍能看到随机结果与文案，但分数不变（回复里会注明）。",
-    "type": "bool",
-    "default": false
+  "wish_groups": {
+    "description": "启用祈愿试炼的群号列表（留空则不在任何群启用）",
+    "hint": "与祷词触发群相互独立；未列出的群里这些玩家指令静默不回复（「祈愿管理」仍可用）。",
+    "type": "list",
+    "default": [],
+    "items": {
+      "type": "string"
+    }
   },
-  "prayer_score_min": {
-    "description": "祷词命中自己信仰时的分值下限（可负）",
-    "hint": "可与上限相同（固定分值）；上下限写反会自动对调。",
+  "query_cooldown_seconds": {
+    "description": "查询 / 查询储物空间共用的冷却时间（秒）",
+    "hint": "两条指令各自独立计冷却，互不占用。诸神/管理员与批量查询不受限制；普通玩家同一窗口内只在第一次被拦时回一条提示，之后静默。填 0 表示不限制。",
     "type": "int",
-    "default": -2
+    "default": 600
   },
-  "prayer_score_max": {
-    "description": "祷词命中自己信仰时的分值上限",
-    "hint": "可与下限相同（固定分值）。",
-    "type": "int",
-    "default": 2
-  },
-  "prayer_blasphemy_score_min": {
-    "description": "祷词信仰不匹配（渎神）时的分值下限（可负）",
-    "hint": "想做到「渎神不掉分」就填 0。",
-    "type": "int",
-    "default": -2
-  },
-  "prayer_blasphemy_score_max": {
-    "description": "祷词信仰不匹配（渎神）时的分值上限",
-    "hint": "可与下限相同（固定分值）。",
-    "type": "int",
-    "default": 0
-  },
-  "prayer_text_诞育": {
-    "description": "诞育信仰祷词列表（8字短语，用户发送后触发）",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。本句为插件自拟，原著无对应整句（另 13 个信仰的祷词可在原著中找到）。",
+  "wish_weekly_limits": {
+    "description": "名额表：周一…周日各允许成功发车的队伍数（0 = 该日期不安排试炼）",
+    "hint": "索引按「队名里那个日期」的星期取，而队名日期 = 发起日 + 3 天（固定），所以默认 [1,1,0,1,1,0,2] 的实际效果是「周三与周日不能发起、周四 2 支、其余 1 支」，每周最多 6 次发车。这是唯一的配额：只有成功发车才占用、解散即释放；临时多办一场用「祈愿管理 加开」。",
     "type": "list",
-    "default": ["感孕众生衔育自然"]
-  },
-  "prayer_text_繁荣": {
-    "description": "繁荣信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["万物滋生亦繁亦荣"]
-  },
-  "prayer_text_死亡": {
-    "description": "死亡信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["灵魂安眠生命终焉"]
-  },
-  "prayer_text_污堕": {
-    "description": "污堕信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["解脱枷锁直面心欲"]
-  },
-  "prayer_text_腐朽": {
-    "description": "腐朽信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["众生应腐万物将朽"]
-  },
-  "prayer_text_湮灭": {
-    "description": "湮灭信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。本句为插件自拟，原著无对应整句。",
-    "type": "list",
-    "default": ["于无中生于寂中灭"]
-  },
-  "prayer_text_秩序": {
-    "description": "秩序信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["文明火起秩序长存"]
-  },
-  "prayer_text_真理": {
-    "description": "真理信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["洞窥本质行见真理"]
-  },
-  "prayer_text_战争": {
-    "description": "战争信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["何以求存唯血与火"]
-  },
-  "prayer_text_混乱": {
-    "description": "混乱信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["虚构规律寰宇笑谈"]
-  },
-  "prayer_text_痴愚": {
-    "description": "痴愚信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["生命皆痴文明皆愚"]
-  },
-  "prayer_text_沉默": {
-    "description": "沉默信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。本句为插件自拟，原著无对应整句。",
-    "type": "list",
-    "default": ["万物归寂寰宇无音"]
-  },
-  "prayer_text_记忆": {
-    "description": "记忆信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["昔我长铭流光拓影"]
-  },
-  "prayer_text_时间": {
-    "description": "时间信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["时光如隙我亦如风"]
-  },
-  "prayer_text_欺诈": {
-    "description": "欺诈信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["不辨真伪勿论虚实"]
-  },
-  "prayer_text_命运": {
-    "description": "命运信仰祷词列表",
-    "hint": "每条需恰好 8 个汉字（标点、空格会被忽略）；不同信仰的祷词互不通用。",
-    "type": "list",
-    "default": ["命若繁星望而不及"]
+    "default": [1, 1, 0, 1, 1, 0, 2]
   },
   "gift_daily_accept_limit": {
     "description": "每日接受道具上限（0 为不限制）",
@@ -690,63 +132,16 @@
     "type": "int",
     "default": 50
   },
-  "inventory_easter_egg_enabled": {
-    "description": "是否启用储物空间查询彩蛋",
-    "hint": "只在非诸神查询自己的储物空间时可能触发；命中后由 hold_seconds 决定持续多久。",
-    "type": "bool",
-    "default": false
-  },
   "inventory_easter_egg_probability": {
-    "description": "储物空间查询彩蛋触发概率（0~1，默认0.05=5%）",
-    "hint": "0~1 之间的小数，例如 0.05 表示 5%。命中后进入持续窗口，窗口内不再重新掷骰。",
+    "description": "储物空间查询彩蛋触发概率（0~1，默认 0.001 = 0.1%）",
+    "hint": "0~1 之间的小数，例如 0.001 表示 0.1%。每次符合条件的查询独立掷骰，命中即回一条内置文案；没有持续窗口。",
     "type": "float",
-    "default": 0.05
+    "default": 0.001
   },
-  "inventory_easter_egg_hold_seconds": {
-    "description": "储物空间彩蛋持续时间（秒）",
-    "hint": "命中后这段时间内重复查询都显示同一条彩蛋文案，不再掷骰；窗口不随查询续期。0 = 关闭持续窗口（只看命中的那一次，已有窗口也立刻失效）。",
-    "type": "int",
-    "default": 60
-  },
-  "inventory_easter_egg_messages": {
-    "description": "储物空间查询彩蛋文案列表",
-    "hint": "配置成空列表则不会有彩蛋，也不会报错。",
-    "type": "list",
-    "default": [
-      "【湮灭】令使路过你的储物空间，将你的道具都湮灭了，嘻～",
-      "【欺诈】对你的储物空间施了小把戏，什么都看不到了呢～",
-      "【沉默】的使者悄悄路过，你的储物空间陷入了沉默……",
-      "你打开储物空间，却发现里面空无一物……一定是【记忆】跟你开了个玩笑～"
-    ]
-  },
-  "prayer_trigger_messages_crit": {
-    "description": "祷词「大成功」（随机值正好落在区间上限）的文案池（留空使用内置文案）",
-    "hint": "可用占位符 {god} 与 {delta}；按信仰单独的键为 prayer_trigger_messages_crit_欺诈。",
-    "type": "list",
-    "default": []
-  },
-  "prayer_trigger_messages_positive": {
-    "description": "祷词命中自己信仰且分值为正时的文案池（留空使用内置文案）",
-    "hint": "可用占位符 {god} 与 {delta}。按信仰单独定制需手改配置 JSON，键名为 prayer_trigger_messages_positive_欺诈 这种形式。",
-    "type": "list",
-    "default": []
-  },
-  "prayer_trigger_messages_negative": {
-    "description": "祷词命中自己信仰且分值为负时的文案池（留空使用内置文案）",
-    "hint": "可用占位符 {god} 与 {delta}。按信仰单独的键为 prayer_trigger_messages_negative_欺诈。",
-    "type": "list",
-    "default": []
-  },
-  "prayer_trigger_messages_neutral": {
-    "description": "祷词命中自己信仰且分值为 0 时的文案池（留空使用内置文案）",
-    "hint": "可用占位符 {god} 与 {delta}。按信仰单独的键为 prayer_trigger_messages_neutral_欺诈。",
-    "type": "list",
-    "default": []
-  },
-  "prayer_trigger_messages_mismatch": {
-    "description": "祷词信仰不匹配（渎神）时的文案池（留空使用内置文案）",
-    "hint": "可用占位符 {god}、{prayer} 与 {delta}；分值为 0 时走「宽宏大量」的固定文案。",
-    "type": "list",
-    "default": []
+  "feature_lottery_enabled": {
+    "description": "启用道具抽奖 / 道具分解（抽奖列表与重置概率为诸神管理指令）",
+    "hint": "关闭后抽奖/分解静默；抽奖列表与重置抽奖概率仍可由诸神使用。道具库在数据目录的 lottery_pool.json，手动维护。",
+    "type": "bool",
+    "default": true
   }
 }

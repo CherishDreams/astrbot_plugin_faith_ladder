@@ -23,9 +23,48 @@ BATCH_PARTIAL_SKIP = "结算完成：{success} 人积分已变更，{skip} 人�
 # 每个冷却窗口只在第一次被拦截时回一条，之后同一窗口内静默（见 cooldown.py）。
 COOLDOWN_MSG = "排行榜冷却中，请 {seconds} 秒后再试。"
 QUERY_COOLDOWN_MSG = "查询冷却中，请 {seconds} 秒后再试。"
+INVENTORY_COOLDOWN_MSG = "储物空间查询冷却中，请 {seconds} 秒后再试。"
 BATCH_COOLDOWN_MSG = "批量录入冷却中，请 {seconds} 秒后再试。"
 OATH_COOLDOWN_MSG = "冷却中，请 {seconds} 秒后再试。"
 WISH_COOLDOWN_MSG = "祈愿冷却中，请 {seconds} 秒后再试。"
+LOTTERY_COOLDOWN_MSG = "抽奖冷却中，请 {seconds} 秒后再试。"
+LOTTERY_LIST_COOLDOWN_MSG = "抽奖列表冷却中，请 {seconds} 秒后再试。"
+
+# ========== 指令名 ==========
+# 3.10.1 起不再由 WebUI 配置；装饰器仍用字面量注册，这里供帮助文案与
+# 祷词前缀过滤共用，避免两处各写一份、改一处漏一处。
+CMD_NAMES = {
+    "ladder": "天梯榜",
+    "pilgrimage": "觐见榜",
+    "query": "查询",
+    "add_score": "录入积分",
+    "set_class": "设置职业",
+    "register_player": "录入玩家",
+    "register_faith": "信仰注册",
+    "admin": "天梯榜管理",
+    "whitelist": "白名单",
+    "help": "天梯榜帮助",
+    "batch_add_score": "批量录入",
+    "abandon_oath": "弃誓",
+    "take_oath": "立誓",
+    "wish": "祈愿",
+    "wish_admin": "祈愿管理",
+    "lottery_draw": "道具抽奖",
+    "lottery_list": "抽奖列表",
+    "lottery_decompose": "道具分解",
+    "lottery_reset_rate": "重置抽奖概率",
+    "grant_faith_points": "赐予信仰点",
+    "deduct_faith_points": "扣除信仰点",
+}
+
+# ========== 储物空间彩蛋 ==========
+# 3.10.1 起取消「持续窗口」：每次查询独立掷骰，命中即回一条。
+INVENTORY_EASTER_EGG_MESSAGES = [
+    "【湮灭】令使路过你的储物空间，将你的道具都湮灭了，嘻～",
+    "【欺诈】对你的储物空间施了小把戏，什么都看不到了呢～",
+    "【沉默】的使者悄悄路过，你的储物空间陷入了沉默……",
+    "你打开储物空间，却发现里面空无一物……一定是【记忆】跟你开了个玩笑～",
+]
 
 # ========== 功能开关 ==========
 # 配置键 → 给玩家看的名字。键名与 _conf_schema.json 的 feature_* 一一对应。
@@ -37,6 +76,7 @@ FEATURE_LABELS = {
     "feature_scoreboard_enabled": "排行榜",
     "feature_qq_admin_enabled": "群管指令",
     "feature_wish_enabled": "祈愿试炼",
+    "feature_lottery_enabled": "道具抽奖",
 }
 
 # ========== 状态阻断 ==========

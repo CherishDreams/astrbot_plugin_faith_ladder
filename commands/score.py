@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import (
     BATCH_ALL_SUCCESS, BATCH_COOLDOWN_MSG, BATCH_PARTIAL_SKIP, PERMISSION_DENIED,
@@ -51,7 +52,7 @@ class ScoreCommandsMixin:
 
         target_name, ladder_str, pilgrimage_str = parts
 
-        max_name_len = self._cfg("player_name_max_length")
+        max_name_len = constants.PLAYER_NAME_MAX_LENGTH
         if len(target_name) > max_name_len:
             yield event.plain_result(f"玩家名过长，最长 {max_name_len} 个字符。")
             return
@@ -65,11 +66,7 @@ class ScoreCommandsMixin:
             yield event.plain_result("分数必须是整数。示例：100 50 或 -20 10")
             return
 
-        allow_negative = self._cfg("allow_negative_scores")
-        if not allow_negative and (ladder_delta < 0 or pilgrimage_delta < 0):
-            yield event.plain_result( "当前配置不允许录入负分。")
-            return
-
+        # 3.10.1 起固定允许负分
         target_player = await self.db_manager.get_player_by_name(group_id, target_name)
         target_id = target_player.player_id if target_player else f"name:{target_name}"
 
@@ -94,7 +91,7 @@ class ScoreCommandsMixin:
 
         # Cooldown check（先查冷却，但等参数校验通过后才真正占用 —
         # 否则一条写错的指令会白白烧掉 600 秒冷却，改对了也发不出去）
-        cooldown_seconds = self._cfg("ladder_cooldown_seconds")
+        cooldown_seconds = constants.LADDER_COOLDOWN_SECONDS
         cd_key = f"{user_id}:batch"
         blocked, cd_msg = cooldown_check(
             self.cooldown_manager, cd_key, cooldown_seconds, BATCH_COOLDOWN_MSG
@@ -113,7 +110,7 @@ class ScoreCommandsMixin:
         if not args or not args.strip():
             yield event.plain_result(
                 "用法：批量录入 后粘贴结算文本\n"
-                "示例：批量录入 【玩家：XXX ...】【登神之路+16】【觐见之梯+2】..."
+                "示例：批量录入 【玩家：XXX ...】【登神之路+16】【觐见之梯+2】【信仰点+100】..."
             )
             return
 

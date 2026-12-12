@@ -54,6 +54,8 @@ class Player:
     updated_at: Optional[str] = None
     oathbreaker: bool = False
     qq_id: Optional[str] = None  # 绑定的 QQ 号（唯一鉴权凭据）
+    faith_points: int = 0  # 道具抽奖/分解用的信仰点
+    lottery_pity: int = 0  # 连续未出 A 的次数（10 抽保底）
 
     @staticmethod
     def validate_class(class_name: str) -> bool:

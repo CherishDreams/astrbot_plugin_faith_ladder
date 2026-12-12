@@ -17,6 +17,7 @@ from astrbot_plugin_faith_ladder.text_utils import (
     CQ_CODE_RE, looks_like_mention_tail, strip_mentions, to_halfwidth,
 )
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import (
     OATH_COOLDOWN_MSG, PERMISSION_DENIED, PLAYER_NOT_FOUND,
@@ -326,7 +327,7 @@ class PlayerCommandsMixin:
             )
             return
 
-        max_name_len = self._cfg("player_name_max_length")
+        max_name_len = constants.PLAYER_NAME_MAX_LENGTH
         if len(player_name) > max_name_len:
             yield event.plain_result(f"玩家名过长，最长 {max_name_len} 个字符。")
             return
@@ -344,10 +345,10 @@ class PlayerCommandsMixin:
             ladder_score, pilgrimage_score = scores[0], scores[1]
         elif len(scores) == 1:
             ladder_score = scores[0]
-            pilgrimage_score = self._cfg("init_pilgrimage_score")
+            pilgrimage_score = constants.INIT_PILGRIMAGE_SCORE
         else:
-            ladder_score = self._cfg("init_ladder_score")
-            pilgrimage_score = self._cfg("init_pilgrimage_score")
+            ladder_score = constants.INIT_LADDER_SCORE
+            pilgrimage_score = constants.INIT_PILGRIMAGE_SCORE
 
         # 检查玩家是否已存在
         existing = await self.db_manager.get_player_by_name(group_id, player_name)
@@ -473,7 +474,7 @@ class PlayerCommandsMixin:
             )
             return
 
-        max_name_len = self._cfg("player_name_max_length")
+        max_name_len = constants.PLAYER_NAME_MAX_LENGTH
         if len(player_name) > max_name_len:
             yield event.plain_result(
                 f"名片里的玩家名过长（{len(player_name)} 字），最长 {max_name_len} 个字符。"
@@ -499,7 +500,7 @@ class PlayerCommandsMixin:
 
         success, message = await self.ladder_service.register_player(
             group_id, player_name, faith_name, class_name,
-            self._cfg("init_ladder_score"), self._cfg("init_pilgrimage_score"),
+            constants.INIT_LADDER_SCORE, constants.INIT_PILGRIMAGE_SCORE,
             user_id,
             qq_id=user_id,
             specific_faith=specific_faith,
@@ -718,7 +719,7 @@ class PlayerCommandsMixin:
             return
 
         # Cooldown（先检查，参数校验通过后才占用，避免写错格式就烧掉 600 秒冷却）
-        cooldown_seconds = self._cfg("ladder_cooldown_seconds")
+        cooldown_seconds = constants.LADDER_COOLDOWN_SECONDS
         user_id = str(event.get_sender_id())
         cd_key = f"{user_id}:oath"
         blocked, cd_msg = cooldown_check(
@@ -765,7 +766,7 @@ class PlayerCommandsMixin:
             return
 
         # Cooldown（参数校验通过后才占用；同一窗口只提示一次）
-        cooldown_seconds = self._cfg("ladder_cooldown_seconds")
+        cooldown_seconds = constants.LADDER_COOLDOWN_SECONDS
         cd_key = f"{user_id}:oath"
         blocked, cd_msg = cooldown_check(
             self.cooldown_manager, cd_key, cooldown_seconds, OATH_COOLDOWN_MSG

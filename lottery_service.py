@@ -1,0 +1,673 @@
+"""道具抽奖 / 信仰点业务逻辑。
+
+不 import AstrBot；JSON 道具库、概率、保底、分解、发扣点、落账都在这里。
+所有写入由 service 的 db.transaction() 包住；被调用的 DB 方法一律 commit=False。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+from astrbot_plugin_faith_ladder import constants
+from astrbot_plugin_faith_ladder import lottery_messages as messages
+from astrbot_plugin_faith_ladder.item_utils import (
+    VALID_GRADES,
+    format_item_display,
+    parse_item_full_name,
+)
+from astrbot_plugin_faith_ladder.models import VALID_FAITHS
+
+try:
+    from astrbot.api import logger
+except ImportError:  # 无 AstrBot 环境（如测试）
+    import logging
+    logger = logging.getLogger(__name__)
+
+
+@dataclass
+class LotteryDraw:
+    kind: str  # "item" | "none"
+    item_name: str = ""
+    grade: Optional[str] = None
+    converted_points: int = 0
+    forced: bool = False
+    faith: Optional[str] = None
+
+
+@dataclass
+class LotteryOutcome:
+    ok: bool
+    code: str
+    reply: str = ""
+    balance: Optional[int] = None
+    draws: List[LotteryDraw] = field(default_factory=list)
+    pity: int = 0
+    forced: int = 0
+    converted_points: int = 0
+    points: int = 0
+    rate_crossed: bool = False
+    rate_notice: str = ""
+    group_invested: Optional[int] = None
+
+
+@dataclass
+class PoolState:
+    items: List[dict] = field(default_factory=list)
+    by_grade: Dict[str, List[dict]] = field(default_factory=dict)
+    counts: Dict[str, int] = field(default_factory=dict)
+    total: int = 0
+    complete: bool = False
+    missing_file: bool = False
+    errors: List[str] = field(default_factory=list)
+
+
+class LotteryService:
+    """抽奖与信仰点。"""
+
+    def __init__(
+        self,
+        db,
+        capacity_getter: Optional[Callable[[], int]] = None,
+        pool_path: Optional[Path] = None,
+    ):
+        self.db = db
+        self._capacity_getter = capacity_getter or (lambda: 0)
+        self.pool_path = Path(pool_path) if pool_path else db.data_dir / "lottery_pool.json"
+        self._pool_cache_key: Optional[Tuple[int, int]] = None
+        self._pool_cache: Optional[PoolState] = None
+
+    # ── 奖池 JSON ──
+
+    def _capacity(self) -> int:
+        try:
+            return max(0, int(self._capacity_getter()))
+        except (TypeError, ValueError):
+            return 0
+
+    def _ensure_pool_file(self) -> None:
+        """只在缺失时从 example 原子复制一次；之后永不覆盖手动文件。"""
+        if self.pool_path.exists():
+            return
+        template = Path(__file__).with_name("lottery_pool.example.json")
+        if not template.exists():
+            return
+        try:
+            self.pool_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.pool_path.with_name(self.pool_path.name + ".tmp")
+            tmp.write_text(template.read_text(encoding="utf-8"), encoding="utf-8")
+            os.replace(tmp, self.pool_path)
+            logger.info(f"[Lottery] 已从模板创建道具库: {self.pool_path}")
+        except OSError as e:
+            logger.error(f"[Lottery] 创建道具库失败: {e}")
+
+    @staticmethod
+    def _valid_item_name(name: str) -> bool:
+        if not name or len(name) > constants.LOTTERY_POOL_ITEM_NAME_MAX_LENGTH:
+            return False
+        if any(ch.isspace() for ch in name):
+            return False
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in name):
+            return False
+        _, grade = parse_item_full_name(name)
+        return grade not in VALID_GRADES
+
+    def _parse_pool(self, text: str) -> PoolState:
+        state = PoolState(by_grade={"A": [], "B": [], "C": []}, counts={"A": 0, "B": 0, "C": 0})
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError) as e:
+            state.errors.append(f"JSON 解析失败: {e}")
+            return state
+        if not isinstance(data, dict):
+            state.errors.append("顶层必须是 JSON 对象")
+            return state
+
+        seen_faiths = set()
+        seen_names = set()
+        for faith, value in data.items():
+            if str(faith).startswith("_"):
+                continue
+            if faith not in VALID_FAITHS:
+                state.errors.append(f"未知信仰: {faith}")
+                continue
+            if faith in seen_faiths:
+                state.errors.append(f"重复信仰: {faith}")
+                continue
+            seen_faiths.add(faith)
+            if not isinstance(value, dict):
+                state.errors.append(f"{faith} 的值必须是对象")
+                continue
+            extra = {k for k in value if not str(k).startswith("_") and k not in ("C", "B", "A")}
+            if extra:
+                state.errors.append(f"{faith} 有未知等级键: {','.join(sorted(extra))}")
+            for grade in ("C", "B", "A"):
+                arr = value.get(grade)
+                if not isinstance(arr, list):
+                    state.errors.append(f"{faith}.{grade} 必须是数组")
+                    continue
+                expected = constants.LOTTERY_POOL_PER_FAITH[grade]
+                if len(arr) != expected:
+                    state.errors.append(
+                        f"{faith}.{grade} 需要 {expected} 件，当前 {len(arr)} 件"
+                    )
+                for raw in arr:
+                    if not isinstance(raw, str):
+                        state.errors.append(f"{faith}.{grade} 含非字符串")
+                        continue
+                    name = raw.strip()
+                    if not self._valid_item_name(name):
+                        state.errors.append(f"非法道具名: {raw!r}")
+                        continue
+                    if name in seen_names:
+                        state.errors.append(f"道具名重复: {name}")
+                        continue
+                    seen_names.add(name)
+                    item = {"faith": faith, "grade": grade, "name": name}
+                    state.items.append(item)
+                    state.by_grade[grade].append(item)
+                    state.counts[grade] += 1
+
+        missing = [f for f in VALID_FAITHS if f not in seen_faiths]
+        if missing:
+            state.errors.append("缺少信仰: " + "、".join(missing))
+        state.total = len(state.items)
+        expected_total = len(VALID_FAITHS) * sum(constants.LOTTERY_POOL_PER_FAITH.values())
+        state.complete = (
+            not state.errors
+            and not missing
+            and state.total == expected_total
+            and state.counts == {
+                "A": len(VALID_FAITHS),
+                "B": len(VALID_FAITHS) * 2,
+                "C": len(VALID_FAITHS) * 2,
+            }
+        )
+        return state
+
+    def pool_status(self) -> PoolState:
+        """读取并缓存道具库；手动改文件按 mtime/size 生效。"""
+        self._ensure_pool_file()
+        try:
+            stat = self.pool_path.stat()
+            key = (stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            state = PoolState(by_grade={"A": [], "B": [], "C": []}, counts={"A": 0, "B": 0, "C": 0})
+            state.missing_file = True
+            state.errors.append("未找到 lottery_pool.json")
+            self._pool_cache_key = None
+            self._pool_cache = state
+            return state
+        if self._pool_cache is not None and self._pool_cache_key == key:
+            return self._pool_cache
+        try:
+            text = self.pool_path.read_text(encoding="utf-8")
+        except OSError as e:
+            state = PoolState(by_grade={"A": [], "B": [], "C": []}, counts={"A": 0, "B": 0, "C": 0})
+            state.errors.append(f"读取失败: {e}")
+            self._pool_cache_key = key
+            self._pool_cache = state
+            return state
+        state = self._parse_pool(text)
+        self._pool_cache_key = key
+        self._pool_cache = state
+        return state
+
+    # ── 抽奖 ──
+
+    @staticmethod
+    def _invest_steps(invested: int) -> int:
+        """累计投入档位；A 到 8% 封顶，即最多 4 档。"""
+        return max(
+            0,
+            min(
+                int(invested or 0) // constants.LOTTERY_INVEST_UNIT,
+                constants.LOTTERY_INVEST_MAX_STEPS,
+            ),
+        )
+
+    @staticmethod
+    def _rates_for_invested(invested: int) -> Tuple[float, float, float]:
+        """返回 (A, B, C) 基础掷骰概率；空奖为余量 1%。"""
+        steps = LotteryService._invest_steps(invested)
+        return (
+            constants.LOTTERY_A_RATE + steps * constants.LOTTERY_INVEST_RATE_STEP,
+            constants.LOTTERY_B_RATE,
+            constants.LOTTERY_C_RATE - steps * constants.LOTTERY_INVEST_RATE_STEP,
+        )
+
+    @staticmethod
+    def _roll_grade(invested: int = 0) -> Optional[str]:
+        a_rate, b_rate, c_rate = LotteryService._rates_for_invested(invested)
+        roll = random.random()
+        if roll < a_rate:
+            return "A"
+        if roll < a_rate + b_rate:
+            return "B"
+        if roll < a_rate + b_rate + c_rate:
+            return "C"
+        return None
+
+    async def rate_status(self, group_id: str) -> dict:
+        """供「抽奖列表」展示的当前群累计与基础概率。"""
+        invested = await self.db.get_lottery_group_invested(group_id)
+        steps = self._invest_steps(invested)
+        a_rate, b_rate, c_rate = self._rates_for_invested(invested)
+        capped = steps >= constants.LOTTERY_INVEST_MAX_STEPS
+        return {
+            "invested": invested,
+            "steps": steps,
+            "a_pct": int(round(a_rate * 100)),
+            "b_pct": int(round(b_rate * 100)),
+            "c_pct": int(round(c_rate * 100)),
+            "empty_pct": 100 - int(round(a_rate * 100)) - int(round(b_rate * 100)) - int(round(c_rate * 100)),
+            "next_threshold": (
+                None if capped else (steps + 1) * constants.LOTTERY_INVEST_UNIT
+            ),
+            "capped": capped,
+        }
+
+    async def reset_group_invested(self, group_id: str) -> int:
+        """清空本群累计抽奖消耗，返回旧值。"""
+        return await self.db.reset_lottery_group_invested(group_id)
+
+    async def find_replay(
+        self, group_id: str, player_id: str, op_type: str, request_id: Optional[str]
+    ) -> Optional[str]:
+        if not request_id:
+            return None
+        row = await self.db.get_economy_op(group_id, player_id, op_type, request_id)
+        return (
+            messages.format_replay(row["reply_text"], row.get("payload_json"))
+            if row else None
+        )
+
+    async def draw(
+        self, group_id: str, player_id: str, player_name: str,
+        count: int = 1, request_id: Optional[str] = None,
+    ) -> LotteryOutcome:
+        group_id = str(group_id or "").strip()
+        if not group_id or group_id.lower() in {"none", "null"}:
+            return LotteryOutcome(False, "bad_group", messages.GROUP_ONLY)
+        if count not in (1, constants.LOTTERY_TEN_COUNT):
+            return LotteryOutcome(False, "bad_count", "抽奖次数无效。")
+        cost = constants.LOTTERY_SINGLE_COST if count == 1 else constants.LOTTERY_TEN_COST
+
+        async with self.db.transaction():
+            if request_id:
+                existing = await self.db.get_economy_op(group_id, player_id, "draw", request_id)
+                if existing:
+                    return LotteryOutcome(
+                        True, "replay",
+                        messages.format_replay(
+                            existing["reply_text"], existing.get("payload_json")
+                        ),
+                        balance=existing["balance_after"],
+                    )
+
+            pool = self.pool_status()
+            if not pool.complete:
+                if pool.missing_file:
+                    return LotteryOutcome(False, "pool_missing", messages.POOL_MISSING)
+                if pool.errors:
+                    return LotteryOutcome(False, "pool_invalid", messages.POOL_CONFIG_ERROR)
+                return LotteryOutcome(
+                    False, "pool_incomplete",
+                    messages.POOL_INCOMPLETE.format(have=pool.total, total=80),
+                )
+
+            player = await self.db.get_player(group_id, player_id)
+            if not player:
+                return LotteryOutcome(False, "not_found", messages.NOT_FOUND_PLAYER.format(name=player_name))
+
+            # 本次整批使用抽奖前的全群档位；本次消耗结算后才累计，跨档下一次生效。
+            invested_before = await self.db.get_lottery_group_invested(group_id)
+            steps_before = self._invest_steps(invested_before)
+
+            status, balance = await self.db.update_faith_points(
+                group_id, player_id, -cost,
+                operator_id=player_id, reason="道具抽奖",
+                commit=False, require_sufficient=True,
+            )
+            if status == "not_found":
+                return LotteryOutcome(False, "not_found", messages.NOT_FOUND_PLAYER.format(name=player_name))
+            if status != "ok":
+                return LotteryOutcome(
+                    False, "insufficient",
+                    messages.INSUFFICIENT_POINTS.format(cost=cost, balance=balance or 0),
+                    balance=balance,
+                )
+
+            pity = max(0, int(player.lottery_pity or 0))
+            draws: List[LotteryDraw] = []
+            forced_count = 0
+            for _ in range(count):
+                grade = self._roll_grade(invested_before)
+                attempt = pity + 1
+                forced = False
+                if grade != "A" and attempt >= constants.LOTTERY_PITY_LIMIT:
+                    grade = "A"
+                    forced = True
+                if grade == "A":
+                    pity = 0
+                else:
+                    pity = attempt
+                if grade is None:
+                    draws.append(LotteryDraw("none"))
+                    continue
+                choices = pool.by_grade.get(grade) or []
+                if not choices:
+                    raise RuntimeError(f"奖池等级 {grade} 为空")
+                chosen = random.choice(choices)
+                if forced:
+                    forced_count += 1
+                draws.append(
+                    LotteryDraw(
+                        "item", chosen["name"], grade,
+                        forced=forced, faith=chosen["faith"],
+                    )
+                )
+
+            rewards = [
+                (d.item_name, 1, d.grade) for d in draws if d.kind == "item" and d.grade
+            ]
+            accepted, rejected = await self.db.add_items_capped(
+                group_id, player_id, rewards, capacity=self._capacity()
+            )
+            rejected_counts = Counter((n, g) for n, _q, g in rejected)
+            converted_total = 0
+            for d in draws:
+                if d.kind != "item" or not d.grade:
+                    continue
+                key = (d.item_name, d.grade)
+                if rejected_counts.get(key, 0) <= 0:
+                    continue
+                rejected_counts[key] -= 1
+                value = constants.DECOMPOSE_VALUES.get(d.grade)
+                if value is None:
+                    raise RuntimeError(f"道具等级 {d.grade} 没有分解价")
+                d.converted_points = value
+                converted_total += value
+
+            balance_after = int(balance or 0)
+            if converted_total > 0:
+                headroom = max(0, constants.FAITH_POINTS_MAX_BALANCE - balance_after)
+                applied = min(converted_total, headroom)
+                if applied > 0:
+                    status2, balance_after = await self.db.update_faith_points(
+                        group_id, player_id, applied,
+                        operator_id=player_id, reason="抽奖折算（储物已满）",
+                        commit=False,
+                    )
+                    if status2 != "ok":
+                        raise RuntimeError(f"折算信仰点失败: {status2}")
+                if applied < converted_total:
+                    logger.warning(
+                        f"[Lottery] {player_name} 余额上限，折算 {applied}/{converted_total}"
+                    )
+
+            if not await self.db.set_lottery_pity(group_id, player_id, pity, commit=False):
+                raise RuntimeError("写入保底计数失败")
+
+            invested_after = await self.db.add_lottery_group_invested(
+                group_id, cost, commit=False
+            )
+            steps_after = self._invest_steps(invested_after)
+            rate_notice = ""
+            if steps_after > steps_before:
+                rate_notice = messages.format_group_rate_notice(steps_after)
+
+            reply = self._format_draw_reply(
+                count, cost, balance_after, draws, forced_count,
+                converted_total, applied if converted_total else 0,
+                rate_notice,
+            )
+            payload = json.dumps({
+                "count": count,
+                "cost": cost,
+                "draws": [
+                    {
+                        "kind": d.kind, "item_name": d.item_name, "grade": d.grade,
+                        "faith": d.faith,
+                        "converted_points": d.converted_points, "forced": d.forced,
+                    }
+                    for d in draws
+                ],
+                "pity_after": pity,
+                "converted_total": converted_total,
+                "applied_converted": applied if converted_total else 0,
+                "group_invested_before": invested_before,
+                "group_invested_after": invested_after,
+                "rate_steps_before": steps_before,
+                "rate_steps_after": steps_after,
+            }, ensure_ascii=False)
+            await self.db.save_economy_op(
+                group_id, player_id, player_id, request_id, "draw",
+                reply, payload_json=payload, balance_after=balance_after, commit=False,
+            )
+            return LotteryOutcome(
+                True, "ok", reply, balance=balance_after, draws=draws,
+                pity=pity, forced=forced_count, converted_points=converted_total,
+                rate_crossed=bool(rate_notice), rate_notice=rate_notice,
+                group_invested=invested_after,
+            )
+
+    def _format_draw_reply(
+        self, count: int, cost: int, balance: int,
+        draws: List[LotteryDraw], forced: int,
+        converted_total: int, applied: int,
+        rate_notice: str = "",
+    ) -> str:
+        title = "单抽" if count == 1 else "十连"
+        lines = [
+            f"【道具抽奖 · {title}】",
+            f"消耗 {cost} 信仰点（余额 {balance}）",
+        ]
+        if converted_total and applied != converted_total:
+            lines.append(f"余额已达上限，实际折算 {applied}/{converted_total} 信仰点。")
+        for i, draw in enumerate(draws, 1):
+            lines.append(messages.format_draw_line(i, draw))
+        grade_counts = Counter(d.grade for d in draws if d.kind == "item" and d.grade)
+        lines.append(
+            "合计："
+            + "、".join(
+                f"{g}×{grade_counts.get(g, 0)}" for g in ("A", "B", "C")
+            )
+            + f"、空×{sum(1 for d in draws if d.kind == 'none')}"
+        )
+        # 保底进度只留在 players.lottery_pity / payload 里；玩家侧只有触发时才知道。
+        if forced:
+            lines.append(messages.PITY_TRIGGERED)
+        if rate_notice:
+            lines.append(rate_notice)
+        lines.append(messages.DRAW_FOOTER)
+        return "\n".join(lines)
+
+    # ── 分解 ──
+
+    async def decompose(
+        self, group_id: str, player_id: str, player_name: str,
+        index: Optional[int] = None, raw_name: Optional[str] = None,
+        quantity: int = 1, request_id: Optional[str] = None,
+    ) -> LotteryOutcome:
+        if quantity <= 0 or quantity > constants.LOTTERY_MAX_DECOMPOSE_QUANTITY:
+            return LotteryOutcome(False, "bad_quantity", messages.BAD_QUANTITY)
+
+        async with self.db.transaction():
+            if request_id:
+                existing = await self.db.get_economy_op(group_id, player_id, "decompose", request_id)
+                if existing:
+                    return LotteryOutcome(
+                        True, "replay",
+                        messages.format_replay(
+                            existing["reply_text"], existing.get("payload_json")
+                        ),
+                        balance=existing["balance_after"],
+                    )
+
+            player = await self.db.get_player(group_id, player_id)
+            if not player:
+                return LotteryOutcome(False, "not_found", messages.NOT_FOUND_PLAYER.format(name=player_name))
+
+            items = await self.db.get_player_items(group_id, player_id)
+            target: Optional[dict] = None
+            if index is not None:
+                if 1 <= index <= len(items):
+                    target = items[index - 1]
+            elif raw_name:
+                base_name, input_grade = parse_item_full_name(raw_name)
+                candidates = [i for i in items if i["item_name"] == base_name]
+                if input_grade is not None:
+                    target = next((i for i in candidates if i["grade"] == input_grade), None)
+                else:
+                    no_grade = next((i for i in candidates if i["grade"] is None), None)
+                    if no_grade:
+                        target = no_grade
+                    elif len(candidates) == 1:
+                        target = candidates[0]
+                    elif len(candidates) > 1:
+                        return LotteryOutcome(False, "ambiguous", messages.ITEM_AMBIGUOUS)
+
+            if not target:
+                return LotteryOutcome(
+                    False, "not_found",
+                    messages.NOT_FOUND_ITEM.format(name=raw_name or str(index or "")),
+                )
+            if quantity > int(target["quantity"]):
+                return LotteryOutcome(False, "bad_quantity", messages.BAD_QUANTITY)
+
+            grade = target["grade"]
+            value = constants.DECOMPOSE_VALUES.get(grade) if grade else None
+            if value is None:
+                return LotteryOutcome(
+                    False, "unsupported_grade",
+                    messages.GRADE_UNSUPPORTED.format(
+                        name=format_item_display(target["item_name"], grade, target["quantity"])
+                    ),
+                )
+
+            points = value * quantity
+            if int(player.faith_points or 0) + points > constants.FAITH_POINTS_MAX_BALANCE:
+                return LotteryOutcome(
+                    False, "limit",
+                    messages.POINTS_LIMIT.format(limit=constants.FAITH_POINTS_MAX_BALANCE),
+                )
+
+            removed = await self.db.remove_item(
+                group_id, player_id, target["item_name"], quantity,
+                grade=grade, require_sufficient=True,
+            )
+            if not removed:
+                return LotteryOutcome(False, "changed", "道具数量不足（可能刚被其他操作扣走），请重试。")
+
+            status, balance = await self.db.update_faith_points(
+                group_id, player_id, points,
+                operator_id=player_id, reason="道具分解", commit=False,
+            )
+            if status != "ok":
+                # remove_item 已经执行；必须抛异常让 transaction 回滚
+                raise RuntimeError(f"分解返点失败: {status}")
+
+            reply = messages.format_decompose_result(
+                target["item_name"], grade, quantity, points, int(balance or 0)
+            )
+            payload = json.dumps({
+                "item_name": target["item_name"], "grade": grade,
+                "quantity": quantity, "points": points,
+            }, ensure_ascii=False)
+            await self.db.save_economy_op(
+                group_id, player_id, player_id, request_id, "decompose",
+                reply, payload_json=payload, balance_after=balance, commit=False,
+            )
+            return LotteryOutcome(
+                True, "ok", reply, balance=int(balance or 0), points=points,
+            )
+
+    # ── 发扣点 ──
+
+    async def grant_points(
+        self, group_id: str, player_id: str, player_name: str,
+        amount: int, operator_id: str, request_id: Optional[str] = None,
+    ) -> LotteryOutcome:
+        return await self._change_points(
+            "grant", group_id, player_id, player_name, amount, operator_id, request_id
+        )
+
+    async def take_points(
+        self, group_id: str, player_id: str, player_name: str,
+        amount: int, operator_id: str, request_id: Optional[str] = None,
+    ) -> LotteryOutcome:
+        return await self._change_points(
+            "take", group_id, player_id, player_name, amount, operator_id, request_id
+        )
+
+    async def _change_points(
+        self, kind: str, group_id: str, player_id: str, player_name: str,
+        amount: int, operator_id: str, request_id: Optional[str],
+    ) -> LotteryOutcome:
+        if amount <= 0 or amount > constants.FAITH_POINTS_MAX_ADMIN_DELTA:
+            return LotteryOutcome(
+                False, "bad_amount",
+                messages.ADMIN_DELTA_TOO_LARGE.format(
+                    limit=constants.FAITH_POINTS_MAX_ADMIN_DELTA
+                ),
+            )
+        op_type = "grant" if kind == "grant" else "take"
+        delta = amount if kind == "grant" else -amount
+        action = "赐予" if kind == "grant" else "扣除"
+
+        async with self.db.transaction():
+            if request_id:
+                existing = await self.db.get_economy_op(group_id, player_id, op_type, request_id)
+                if existing:
+                    return LotteryOutcome(
+                        True, "replay",
+                        messages.format_replay(
+                            existing["reply_text"], existing.get("payload_json")
+                        ),
+                        balance=existing["balance_after"],
+                    )
+
+            status, balance = await self.db.update_faith_points(
+                group_id, player_id, delta,
+                operator_id=operator_id, reason=action + "信仰点",
+                commit=False, require_sufficient=(kind == "take"),
+            )
+            if status == "not_found":
+                return LotteryOutcome(False, "not_found", messages.NOT_FOUND_PLAYER.format(name=player_name))
+            if status == "insufficient":
+                return LotteryOutcome(
+                    False, "insufficient",
+                    messages.INSUFFICIENT_POINTS.format(cost=amount, balance=balance or 0),
+                    balance=balance,
+                )
+            if status == "limit":
+                return LotteryOutcome(
+                    False, "limit",
+                    messages.POINTS_LIMIT.format(limit=constants.FAITH_POINTS_MAX_BALANCE),
+                    balance=balance,
+                )
+            if status != "ok":
+                raise RuntimeError(f"信仰点变更失败: {status}")
+
+            reply = messages.format_points_result(action, player_name, amount, int(balance or 0))
+            payload = json.dumps({
+                "amount": amount, "action": action,
+            }, ensure_ascii=False)
+            await self.db.save_economy_op(
+                group_id, player_id, operator_id, request_id, op_type,
+                reply, payload_json=payload, balance_after=balance, commit=False,
+            )
+            return LotteryOutcome(True, "ok", reply, balance=int(balance or 0), points=amount)
+
+    # ── 记录 ──
+
+    async def recent_draws(
+        self, group_id: str, player_id: str, limit: int = 1
+    ) -> List[dict]:
+        return await self.db.get_recent_draws(group_id, player_id, limit)

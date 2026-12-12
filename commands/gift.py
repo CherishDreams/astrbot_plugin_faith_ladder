@@ -79,85 +79,32 @@ class GiftCommandsMixin:
             yield event.plain_result(f"在本宇宙未寻找到（{receiver_name}）")
             return
 
-        if sender_player.player_id == receiver_player.player_id:
-            yield event.plain_result("不能赠送给自己。")
-            return
-
-        # 检查接收方是否已有待处理的赠送（以 DB 为准，顺带完成超时退款与内存同步）
-        gift_key = (group_id, str(receiver_player.player_id))
+        # 检查接收方是否已有待处理的赠送（以 DB 为准，顺带完成超时退款）
         if await self._get_valid_pending_gift(group_id, str(receiver_player.player_id)):
             yield event.plain_result(f"{receiver_name} 有未处理的赠送，请先接受或拒绝后再发起新的赠送。")
             return
 
-        # 扣除发送方道具（等级解析在 service 内完成，支持 '道具名（C级）' 形式）
-        success, msg, base_name, grade = await self.ladder_service.deduct_item(
-            group_id, sender_player.player_id, sender_name, item_raw, quantity
-        )
-        if not success:
-            yield event.plain_result(msg)
-            return
-
-        # 先看接收方还放不放得下：放不下就立刻退还，别让道具在待处理赠送里
-        # 卡到超时才退（发送方等 4 分钟才知道白送了）。必须用**实际扣下来的**
-        # grade——发送方写「铁剑」时，扣的可能是「铁剑（A级）」那一行。
-        #
-        # 这段在 deduct_item 之后（道具已经扣下），所以判错方向的代价不对称：
-        # 误判"放得下"只是走回原来的超时/接受兜底，误判"放不下"会把一次正常
-        # 赠送拒掉。查询本身出错时因此按"放得下"放行（fail-open），真正的
-        # 权威判定在接收方的 receive_item(capped=True)。
+        # 扣道具、扣手续费、写 pending 在同一事务内完成；失败整体回滚。
         try:
-            has_room = await self.ladder_service.inventory_has_room(
-                group_id, receiver_player.player_id, base_name, grade
+            outcome = await self.ladder_service.send_gift(
+                group_id, sender_player.player_id, sender_name,
+                receiver_player.player_id, receiver_name,
+                item_raw, quantity,
             )
-            if not has_room:
-                used = len(await self.db_manager.get_player_items(
-                    group_id, receiver_player.player_id
-                ))
-        except Exception as e:
-            logger.warning(f"[Gift] 容量预检失败，按可放入处理: {e}")
-            has_room, used = True, 0
-        if not has_room:
-            await self.ladder_service.receive_item(
-                group_id, sender_player.player_id, sender_name, base_name, quantity, grade=grade
-            )
-            yield event.plain_result(
-                f"{receiver_name} 的储物空间已满"
-                f"（{used}/{self.ladder_service.inventory_capacity()} 种），道具已退回。"
-            )
+        except Exception:
+            logger.exception("[Gift] 赠送事务失败，已回滚")
+            yield event.plain_result("赠送失败，已回滚；请稍后再试。")
             return
-
-        # 保存待处理赠送（DB 为准，成功后写内存缓存）
-        import json
-        gift_data = {
-            "group_id": group_id,
-            "sender_id": sender_player.player_id,
-            "sender_name": sender_name,
-            "receiver_id": receiver_player.player_id,
-            "receiver_name": receiver_name,
-            "item_name": base_name,
-            "grade": grade,
-            "quantity": quantity,
-        }
-        saved = await self.db_manager.save_pending_gift(
-            group_id, str(receiver_player.player_id),
-            str(sender_player.player_id), sender_name, receiver_name,
-            json.dumps({"item_name": base_name, "grade": grade, "quantity": quantity})
-        )
-        if not saved:
-            # 并发下另一笔赠送已抢先落库：原样退还发送方道具，避免道具丢失
-            await self.ladder_service.receive_item(
-                group_id, sender_player.player_id, sender_name, base_name, quantity, grade=grade
-            )
-            yield event.plain_result(f"{receiver_name} 有未处理的赠送，道具已退回。")
+        if not outcome.ok:
+            yield event.plain_result(outcome.message)
             return
 
         from astrbot_plugin_faith_ladder.message_formatter import format_gift_request
         notification = format_gift_request(
-            sender_name, receiver_name, base_name, grade, quantity
+            sender_name, receiver_name, outcome.item_name, outcome.grade,
+            outcome.quantity, point_cost=outcome.cost,
         )
-        yield event.plain_result(
-            f"已从 {sender_name} 扣除，等待 {receiver_name} 接受。\n\n{notification}"
-        )
+        yield event.plain_result(f"{outcome.message}\n\n{notification}")
 
     async def _accept_gift_impl(self, event: "AstrMessageEvent"):
         """接收方接受赠送，无需参数。（注册在 main.py）"""

@@ -172,7 +172,10 @@ class TestPluginStartup:
             assert plugin.db_manager._initialized is True
             assert await plugin.db_manager._table_exists("players")
             assert await plugin.db_manager._table_exists("player_items")
-            assert await plugin.db_manager._table_exists("inventory_easter_eggs")
+            assert await plugin.db_manager._table_exists("economy_ops")
+            # 3.10.1 起不再创建赌局表与彩蛋窗口表
+            assert not await plugin.db_manager._table_exists("inventory_easter_eggs")
+            assert not await plugin.db_manager._table_exists("god_wagers")
 
             # 白名单成员变动监听已注册（它在崩溃点之后，此前同样没注册上）
             assert context.event_handlers, "群成员变动监听未注册"
@@ -201,19 +204,17 @@ class TestPluginStartup:
         finally:
             await plugin.terminate()
 
-    async def test_wager_tick_is_wired(self, stubbed_astrbot):
-        """赌局的定时入口必须接上调度器（默认关闭，但循环要存在）。"""
+    async def test_wager_feature_is_removed(self, stubbed_astrbot):
+        """3.10.1 起赌局整体移除：指令、mixin 方法、调度循环都不该存在。"""
         import astrbot_plugin_faith_ladder.main as m
 
         plugin = m.FaithLadderPlugin(m.Context(), {})
         try:
             await plugin.initialize()
-            assert plugin._scheduler._wager_tick is not None
-            assert plugin._scheduler._wager_task is not None, "wager 循环应随调度器启动"
-            # 默认关闭时 tick 不应做任何事（含不访问数据库）
-            assert plugin._cfg("wager_enabled") is False
-            await plugin._wager_tick()
-            assert plugin._wager_state() == {}
+            assert not hasattr(plugin, "cmd_wager")
+            assert not hasattr(plugin, "_wager_tick")
+            assert not hasattr(plugin._scheduler, "_wager_task")
+            assert not hasattr(plugin._scheduler, "_wager_tick")
         finally:
             await plugin.terminate()
 
@@ -250,6 +251,21 @@ class TestPluginStartup:
             await plugin.initialize()
             assert plugin.wish_service is not None
             assert plugin.wish_service.groups() == ["12345"]
+        finally:
+            await plugin.terminate()
+
+    async def test_lottery_service_is_wired(self, stubbed_astrbot):
+        """抽奖服务必须挂在插件上，道具库默认在数据目录。"""
+        import astrbot_plugin_faith_ladder.main as m
+
+        plugin = m.FaithLadderPlugin(m.Context(), {})
+        try:
+            await plugin.initialize()
+            assert plugin.lottery_service is not None
+            assert plugin.lottery_service.pool_path == plugin.db_manager.data_dir / "lottery_pool.json"
+            # 首次读取会从 example 复制一份空模板；此时未完成，抽奖会被拒
+            state = plugin.lottery_service.pool_status()
+            assert state.complete is False
         finally:
             await plugin.terminate()
 
@@ -863,34 +879,6 @@ class TestGroupUmoResolution:
         finally:
             await plugin.terminate()
 
-    async def test_wager_send_uses_full_session(self, stubbed_astrbot):
-        sent = []
-
-        async def capture(umo, chain):
-            sent.append((umo, chain))
-
-        plugin = await self._plugin(stubbed_astrbot)
-        try:
-            plugin.context.send_message = capture
-            plugin._remember_umo("111", self._Event())
-            await plugin._wager_send("111", "播报")
-            assert [umo for umo, _ in sent] == ["xiaoyu:GroupMessage:111"]
-        finally:
-            await plugin.terminate()
-
-    async def test_wager_send_skips_when_session_unknown(self, stubbed_astrbot):
-        sent = []
-
-        async def capture(umo, chain):
-            sent.append(umo)
-
-        plugin = await self._plugin(stubbed_astrbot)
-        try:
-            plugin.context.send_message = capture
-            await plugin._wager_send("999", "播报")
-            assert sent == [], "会话未知时宁可跳过，也不要发到错的地方"
-        finally:
-            await plugin.terminate()
 
 
 def test_no_legacy_session_string_in_production():

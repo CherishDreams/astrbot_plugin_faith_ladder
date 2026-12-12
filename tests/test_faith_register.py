@@ -255,8 +255,11 @@ class TestFaithRegisterRejections:
         assert "未能读取" in text and "群名片" in text
         assert "permission denied" in text
 
-    async def test_name_too_long(self, db_manager, stubbed_components):
-        host = _Host(db_manager, config={"player_name_max_length": 2})
+    async def test_name_too_long(self, db_manager, stubbed_components, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
+        monkeypatch.setattr(constants, "PLAYER_NAME_MAX_LENGTH", 2)
+        host = _Host(db_manager)
         replies = await _run(host, _Event(card="【繁荣】三个字 战士", message_str="信仰注册"))
 
         assert "过长" in str(replies[0])
@@ -345,27 +348,23 @@ class TestRegistration:
         assert "信仰注册" in format_help({})
 
     def test_config_key_declared(self):
-        from astrbot_plugin_faith_ladder.plugin_config import schema_has
+        from astrbot_plugin_faith_ladder.messages import CMD_NAMES
 
-        assert schema_has("cmd_register_faith")
+        assert CMD_NAMES["register_faith"] == "信仰注册"
 
     def test_command_prefix_is_registered_for_prayer_filter(self):
         """没进指令前缀集合的话，祷词触发会把「信仰注册」当祷词处理。"""
-        from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
         from astrbot_plugin_faith_ladder.commands.prayer import PrayerCommandsMixin
-        from astrbot_plugin_faith_ladder.plugin_config import schema_keys
+        from astrbot_plugin_faith_ladder.messages import CMD_NAMES
 
-        keys = set(schema_keys())
-        source = (ROOT / "commands" / "prayer.py").read_text(encoding="utf-8")
-        assert '"cmd_register_faith"' in source
-        assert "cmd_register_faith" in keys
+        assert CMD_NAMES["register_faith"] == "信仰注册"
 
-        class _PrayerHost(ConfigMixin, PrayerCommandsMixin):
+        class _PrayerHost(PrayerCommandsMixin):
             pass
 
-        # 指令前缀集合是从这些键拼出来的，包含它就能过滤
         host = _PrayerHost()
-        host.config = {}
+        host._prayer_cache = {}
+        host._command_prefixes = set()
         host._build_prayer_cache()
         assert "信仰注册" in host._command_prefixes
 

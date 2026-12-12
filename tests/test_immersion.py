@@ -88,10 +88,12 @@ class TestPrayerCrit:
         finally:
             PRAYER_CRIT_MESSAGES["欺诈"] = original
 
-    def test_config_crit_pool_wins(self):
-        config = {"prayer_trigger_messages_crit": ["只有这一句 {delta}"]}
-        msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 2, config, crit=True)
-        assert "只有这一句 2" in msg
+    def test_builtin_crit_pool_is_used(self, monkeypatch):
+        import random as random_mod
+
+        monkeypatch.setattr(random_mod, "choice", lambda seq: seq[0])
+        msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 2, {}, crit=True)
+        assert "【欺诈】说自己这次不骗你" in msg
 
     def test_crit_flag_ignored_on_mismatch(self):
         """渎神时即使分数落在上限，也不该走大成功文案。"""
@@ -308,23 +310,25 @@ class TestTierMarks:
 
 
 class TestTierMarksThroughService:
-    """走服务层：徽记来自配置，关掉（空表）也不会报错。"""
+    """走服务层：徽记默认来自代码常量，monkeypatch 后也会跟着变。"""
 
-    async def test_leaderboard_uses_configured_marks(self, db_manager):
+    async def test_leaderboard_uses_constant_marks(self, db_manager, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
+        monkeypatch.setattr(constants, "TIER_MARKS", ["A", "B", "C", "D", "E", "F", "G", "H", "I"])
         await db_manager.upsert_player("g1", "u1", "Alice")
         await db_manager.update_scores("g1", "u1", 200, 0, "admin")  # 1200
-        service = LadderService(db_manager, config_getter=lambda: {
-            "tier_marks": ["A", "B", "C", "D", "E", "F", "G", "H", "I"],
-        })
+        service = LadderService(db_manager)
         text = await service.get_leaderboard_text("g1", 10, 0)
         assert "1. C Alice" in text
 
-    async def test_player_card_uses_configured_marks(self, db_manager):
+    async def test_player_card_uses_constant_marks(self, db_manager, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
+        monkeypatch.setattr(constants, "TIER_MARKS", ["A", "B", "C", "D", "E", "F", "G", "H", "I"])
         await db_manager.upsert_player("g1", "u1", "Alice")
         await db_manager.update_scores("g1", "u1", 200, 0, "admin")
-        service = LadderService(db_manager, config_getter=lambda: {
-            "tier_marks": ["A", "B", "C", "D", "E", "F", "G", "H", "I"],
-        })
+        service = LadderService(db_manager)
         text, _ = await service.get_player_cards_by_names("g1", ["Alice"])
         assert "姓名: C Alice" in text
 

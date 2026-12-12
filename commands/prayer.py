@@ -8,33 +8,22 @@ AstrBot 只扫描插件类自身的方法来注册指令，装饰器放进 mixin
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, List, Tuple
+from typing import TYPE_CHECKING, Tuple
 
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.text_utils import PRAYER_NORMALIZE_RE
-
-from astrbot_plugin_faith_ladder.plugin_config import config_snapshot, schema_keys
 from astrbot_plugin_faith_ladder.message_formatter import format_prayer_trigger
-from astrbot_plugin_faith_ladder.messages import GOD_PRAISE
-from astrbot_plugin_faith_ladder.models import VALID_CLASSES, VALID_FAITHS
+from astrbot_plugin_faith_ladder.messages import CMD_NAMES, GOD_PRAISE
+from astrbot_plugin_faith_ladder.models import VALID_CLASSES
+from astrbot_plugin_faith_ladder.prayer_messages import PRAYER_TEXTS
 try:
     from astrbot.api import logger
 except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日志
     import logging
     logger = logging.getLogger(__name__)
-
-
-def _prayer_cache_config_keys() -> List[str]:
-    """参与祷词缓存构建的配置键：16 个祷词列表 + 全部 `cmd_*` 指令名前缀。
-
-    键名直接从 schema 取，以后新增信仰或指令前缀不会被漏掉（漏了就会出现
-    "改了配置但缓存没重建"的隐蔽问题）。
-    """
-    return [k for k in schema_keys() if k.startswith("prayer_text_")] + [
-        k for k in schema_keys() if k.startswith("cmd_")
-    ]
 
 
 class PrayerCommandsMixin:
@@ -51,12 +40,6 @@ class PrayerCommandsMixin:
 
         group_id = self._get_group_id(event)
         logger.debug(f"[PrayerTrigger] Group: {group_id}")
-
-        # 神明的赌局：开口即入局（放在祷词的各种过滤之前——赌局与祷词配置无关）
-        await self._wager_entry(event, "speak")
-
-        # 配置可能在 WebUI 里被改过：先确保祷词表/指令前缀是当前的
-        self._ensure_prayer_cache()
 
         # 2. 快速过滤：群是否在配置列表中
         trigger_groups = self._cfg("prayer_trigger_groups")
@@ -96,9 +79,6 @@ class PrayerCommandsMixin:
         if not matched_faith:
             logger.debug("[PrayerTrigger] No prayer match")
             return
-
-        # 赌局入局（献祷词）：真正命中祷词才算，闲聊不算
-        await self._wager_entry(event, "pray")
 
         # 8.5 过闸门（群访问控制/功能开关/状态阻断）。
         # 放在这里而不是函数开头：本实现体监听的是**所有**消息，闸门里的状态判定
@@ -240,82 +220,38 @@ class PrayerCommandsMixin:
     def _build_prayer_cache(self):
         """构建祷词缓存：{归一化祷词: 具体信仰名} 与指令前缀集合。
 
-        初始化时调用一次；之后由 `_ensure_prayer_cache()` 按配置快照判断是否重建，
-        因此 WebUI 改完祷词文本/指令名**不需要**重载插件。
+        3.10.1 起祷词原文与指令名都是代码常量，初始化时构建一次即可；
+        不再随 WebUI 配置变化重建。
         """
         self._prayer_cache = {}
-        # 祷词配置按具体信仰（faith）存储，16个信仰
-        for faith in VALID_FAITHS:
-            key = f"prayer_text_{faith}"
-            prayers = self._cfg(key)
+        for faith, prayers in PRAYER_TEXTS.items():
             if not prayers:
-                # 该信仰没有祷词 = 玩家发不出它的祷词，该信仰的诸神也永远拿不到赞美。
-                # 两种情况都完全静默，只有这里能留痕。
-                logger.warning(f"[PrayerTrigger] {key} 为空，该信仰的祷词无法触发")
+                logger.warning(f"[PrayerTrigger] {faith} 的祷词为空，该信仰无法触发")
             for prayer in prayers:
                 normalized = self._normalize_prayer_text(prayer)
                 if not normalized:
                     continue
                 previous = self._prayer_cache.get(normalized)
                 if previous and previous != faith:
-                    # 归一化后撞车（标点差异或直接照抄）时后写者覆盖前者：被覆盖的
-                    # 信仰就此静默，而配置里两条看起来"都配了"。行为保持覆盖不变，
-                    # 只在建表时（启动 + 配置变更）告警一次。
+                    # 归一化后撞车时后写者覆盖前者，只在这里告警一次。
                     logger.warning(
                         f"[PrayerTrigger] 祷词「{normalized}」同时配给了 {previous} 与 {faith}，"
                         f"{faith} 生效，{previous} 将无法触发"
                     )
                 self._prayer_cache[normalized] = faith
 
-        # 缓存命令前缀
-        cmd_keys = [
-            "cmd_ladder", "cmd_pilgrimage", "cmd_query", "cmd_add_score",
-            "cmd_set_class", "cmd_register_player", "cmd_register_faith",
-            "cmd_admin", "cmd_whitelist", "cmd_help", "cmd_batch_add_score",
-            "cmd_abandon_oath", "cmd_take_oath", "cmd_wish", "cmd_wish_admin",
-        ]
-        self._command_prefixes = {
-            self._cfg(key) for key in cmd_keys if self._cfg(key)
-        }
-        # 记下构建时的配置快照，供 _ensure_prayer_cache 比对
-        self._prayer_cache_snapshot = config_snapshot(self.config, _prayer_cache_config_keys())
-
-    def _ensure_prayer_cache(self) -> None:
-        """配置变过就重建祷词/指令前缀缓存（WebUI 保存后立即生效，无需重载插件）。
-
-        比对成本 = 读 28 个键 + 比一次元组，相比后面要做的归一化与 DB 查询可忽略。
-        """
-        if config_snapshot(self.config, _prayer_cache_config_keys()) != getattr(
-            self, "_prayer_cache_snapshot", None
-        ):
-            self._build_prayer_cache()
-            logger.info("[PrayerTrigger] 配置已变化，祷词缓存已重建")
+        self._command_prefixes = {name for name in CMD_NAMES.values() if name}
 
     def _normalize_prayer_text(self, text: str) -> str:
         """去除所有标点和空格，仅保留中文字符和字母数字。"""
         return PRAYER_NORMALIZE_RE.sub('', text).strip()
 
     def _resolve_prayer_delta_range(self, faith_matches: bool) -> Tuple[int, int]:
-        """祷词的分值区间（闭区间），匹配与不匹配（渎神）各一对，可在配置里改。
-
-        配置项可能是字符串、也可能被写反（min > max），这里统一成可用的 (lo, hi)；
-        值不是整数时只回落该项到默认值，避免一条坏配置让祷词触发整体报错。
-        """
+        """祷词的分值区间（闭区间）：命中自己信仰与渎神各一对，固定为代码常量。"""
         if faith_matches:
-            defaults = (-2, 2)
-            keys = ("prayer_score_min", "prayer_score_max")
+            lo, hi = constants.PRAYER_SCORE_MIN, constants.PRAYER_SCORE_MAX
         else:
-            defaults = (-2, 0)
-            keys = ("prayer_blasphemy_score_min", "prayer_blasphemy_score_max")
-
-        values = []
-        for key, default in zip(keys, defaults):
-            try:
-                values.append(int(self._cfg(key)))
-            except (TypeError, ValueError):
-                values.append(default)
-
-        lo, hi = values
+            lo, hi = constants.PRAYER_BLASPHEMY_SCORE_MIN, constants.PRAYER_BLASPHEMY_SCORE_MAX
         return (hi, lo) if lo > hi else (lo, hi)
 
     def _is_command_message(self, text: str) -> bool:

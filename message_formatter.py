@@ -4,7 +4,9 @@ Message formatting utilities for the faith ladder plugin.
 
 import time
 from typing import List, Optional
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.models import Player, VALID_CLASSES, VALID_PATHS
+from astrbot_plugin_faith_ladder.messages import CMD_NAMES
 from astrbot_plugin_faith_ladder.plugin_config import cfg_get
 from astrbot_plugin_faith_ladder.terms import (
     CHOSEN_ONE_MARK,
@@ -146,6 +148,7 @@ def format_player_card(
         f"{faith_line}",
         f"登神之路: {player.ladder_score}（{ladder_rank_str}）",
         f"觐见之梯:  {player.pilgrimage_score}（{pilgrimage_rank_str}）",
+        f"信仰点: {player.faith_points}",
     ]
 
     # 状态显示
@@ -176,25 +179,31 @@ def format_help(config: dict) -> str:
     段落 → 开关的对应关系写在 `_help_sections` 里，与 `commands/gate.py`
     的 `ACTION_FEATURE` 保持同一套 feature 键。
     """
-    # 帮助文案里的默认值同样来自 schema：此前 query_cooldown_seconds 这里写 600、
-    # 实际生效 5，帮助显示的是个假数字
-    cmd_sb = cfg_get(config, "cmd_ladder")
-    cmd_pilgrimage = cfg_get(config, "cmd_pilgrimage")
-    cmd_query = cfg_get(config, "cmd_query")
-    cmd_add = cfg_get(config, "cmd_add_score")
-    cmd_batch = cfg_get(config, "cmd_batch_add_score")
-    cmd_register = cfg_get(config, "cmd_register_player")
-    cmd_register_faith = cfg_get(config, "cmd_register_faith")
-    cmd_class = cfg_get(config, "cmd_set_class")
-    cmd_take_oath = cfg_get(config, "cmd_take_oath")
-    cmd_abandon_oath = cfg_get(config, "cmd_abandon_oath")
-    cmd_admin = cfg_get(config, "cmd_admin")
-    cmd_wl = cfg_get(config, "cmd_whitelist")
-    cmd_help = cfg_get(config, "cmd_help")
-    init_ladder = cfg_get(config, "init_ladder_score")
-    init_pilgrimage = cfg_get(config, "init_pilgrimage_score")
+    # 指令名与固定数值都是代码常量；只剩查询冷却仍由配置控制
+    cmd_sb = CMD_NAMES["ladder"]
+    cmd_pilgrimage = CMD_NAMES["pilgrimage"]
+    cmd_query = CMD_NAMES["query"]
+    cmd_add = CMD_NAMES["add_score"]
+    cmd_batch = CMD_NAMES["batch_add_score"]
+    cmd_register = CMD_NAMES["register_player"]
+    cmd_register_faith = CMD_NAMES["register_faith"]
+    cmd_class = CMD_NAMES["set_class"]
+    cmd_take_oath = CMD_NAMES["take_oath"]
+    cmd_abandon_oath = CMD_NAMES["abandon_oath"]
+    cmd_admin = CMD_NAMES["admin"]
+    cmd_wl = CMD_NAMES["whitelist"]
+    cmd_help = CMD_NAMES["help"]
+    cmd_wish_admin = CMD_NAMES["wish_admin"]
+    cmd_lottery = CMD_NAMES["lottery_draw"]
+    cmd_lottery_list = CMD_NAMES["lottery_list"]
+    cmd_lottery_decompose = CMD_NAMES["lottery_decompose"]
+    cmd_lottery_reset = CMD_NAMES["lottery_reset_rate"]
+    cmd_grant_faith = CMD_NAMES["grant_faith_points"]
+    cmd_take_faith = CMD_NAMES["deduct_faith_points"]
+    init_ladder = constants.INIT_LADDER_SCORE
+    init_pilgrimage = constants.INIT_PILGRIMAGE_SCORE
 
-    ladder_cd = cfg_get(config, "ladder_cooldown_seconds")
+    ladder_cd = constants.LADDER_COOLDOWN_SECONDS
     query_cd = cfg_get(config, "query_cooldown_seconds")
 
     classes_str = "/".join(VALID_CLASSES)
@@ -203,18 +212,33 @@ def format_help(config: dict) -> str:
     # 「查询储物空间」是玩家指令（受 feature_inventory_enabled 管辖），
     # 赐予/收回/清除是诸神指令（闸门传 None、不受开关影响），所以只裁剪前者
     inventory_query_line = (
-        f"查询储物空间 - 查看自己的道具（自动识别，需先绑定QQ）\n"
+        f"查询储物空间 - 查看自己的道具（自动识别，需先绑定QQ；冷却 {query_cd}s）\n"
         f"查询储物空间 <玩家名> [玩家名2 ...] - 查看指定玩家道具（诸神批量）\n"
         if cfg_get(config, "feature_inventory_enabled")
         else ""
+    )
+
+    lottery_player_lines = (
+        f"{cmd_lottery} - 单抽（{constants.LOTTERY_SINGLE_COST} 信仰点；冷却 {constants.LOTTERY_COOLDOWN_SECONDS}s）\n"
+        f"{cmd_lottery} 十连 - 十连抽（{constants.LOTTERY_TEN_COST} 信仰点）\n"
+        f"{cmd_lottery} 记录 - 查看最近一次抽奖结果（不消耗）\n"
+        f"{cmd_lottery_decompose} <编号|道具名> [数量] - 分解为信仰点（A{constants.DECOMPOSE_VALUES['A']}/B{constants.DECOMPOSE_VALUES['B']}/C{constants.DECOMPOSE_VALUES['C']}）\n"
+        if cfg_get(config, "feature_lottery_enabled")
+        else ""
+    )
+    # 抽奖列表/重置概率是诸神管理工具，不受 feature_lottery_enabled 裁剪。
+    lottery_admin_lines = (
+        f"{cmd_lottery_list} - 按 A→C 查看道具库与本群累计/基础概率"
+        f"（诸神；同群冷却 {constants.LOTTERY_LIST_COOLDOWN_SECONDS}s）\n"
+        f"{cmd_lottery_reset} 确认 - 重置本群抽奖累计投入（诸神）\n"
     )
 
     sections: List[tuple] = [
         (None, (
             f"[窥探棋局]\n"
             f"{cmd_query} - 窥探自己在棋局中的位置（冷却 {query_cd}s）\n"
-            f"{cmd_query} <玩家名> - 窥探指定玩家（诸神专用）\n"
-            f"{cmd_query} @用户 - 窥探 @ 的用户（诸神专用，从名片识别）\n"
+            f"{cmd_query} <玩家名> - 窥探指定玩家（诸神专用，不受冷却限制）\n"
+            f"{cmd_query} @用户 - 窥探 @ 的用户（诸神专用，从名片识别，不受冷却限制）\n"
         )),
         ("feature_scoreboard_enabled", (
             f"[排行榜] (诸神权限)\n"
@@ -244,9 +268,16 @@ def format_help(config: dict) -> str:
             f"收回道具 <玩家名> <道具> <数量> ... - 收回道具（不指定数量则全部收回）(诸神)\n"
             f"清除储物空间 <玩家名> [道具名|全部] - 清除储物空间（清空需加「全部」）(诸神)\n"
         )),
+        (None, (
+            f"[道具抽奖]（玩家需先绑定QQ；奖池文件在数据目录 lottery_pool.json）\n"
+            f"{lottery_player_lines}"
+            f"{lottery_admin_lines}"
+            f"{cmd_grant_faith} <玩家名|@用户> <数量> - 赐予信仰点（单次最多 100 万）(诸神)\n"
+            f"{cmd_take_faith} <玩家名|@用户> <数量> - 扣除信仰点（余额不足拒绝）(诸神)\n"
+        )),
         ("feature_gift_enabled", (
             f"[赠送道具]（需先绑定QQ）\n"
-            f"赠送道具 <接收方名> <道具*数量> - 赠送（发送方 QQ 鉴权，直接扣除，等待接收）\n"
+            f"赠送道具 <接收方名> <道具*数量> - 赠送（发送方 QQ 鉴权；手续费 C10/B20/A30/S40/SS50/SSS60 每件，不退还）\n"
             f"接受道具 - 接受赠送（所有人；诸神可指定接收玩家）\n"
             f"拒绝道具 - 拒绝赠送（所有人；诸神可指定接收玩家）\n"
         )),
@@ -264,18 +295,14 @@ def format_help(config: dict) -> str:
         ("feature_wish_enabled", (
             f"[祈愿试炼]（需先绑定QQ；需在本群开启 wish_groups）\n"
             f"祈愿 - 本群招募中的队伍与当天的名额\n"
-            f"祈愿组队 [人数] - 开一支队伍并自动入座（默认 {cfg_get(config, 'wish_default_capacity')} 人，最多 {cfg_get(config, 'wish_max_capacity')} 人；队名由系统生成）\n"
+            f"祈愿组队 [人数] - 开一支队伍并自动入座（默认 {constants.WISH_DEFAULT_CAPACITY} 人，最多 {constants.WISH_MAX_CAPACITY} 人；队名由系统生成）\n"
             f"祈愿加入 [队名] - 加入队伍（省略队名则进最缺人的一支）\n"
             f"祈愿退出 - 退出自己的队伍（队长退出即解散）\n"
             f"祈愿我的 - 查看我的队伍与成员\n"
             f"祈愿随机 - 把自己补进最缺人的一支队伍\n"
-            f"  满员自动发车：全员获得以队名命名的状态，持续 {cfg_get(config, 'wish_status_days')} 天\n"
-            f"  名额按队名里的日期算（发起日 +{cfg_get(config, 'wish_status_days')} 天），一周的名额表见配置 wish_weekly_limits\n"
-            f"{cfg_get(config, 'cmd_wish_admin')} 列表/已解散/名单/换人/解散/重命名/移出/补位/延期/清空 (诸神)\n"
-        )),
-        ("wager_enabled", (
-            f"[沉浸感] (诸神权限)\n"
-            f"赌局 - 手动抛下一场「神明的赌局」\n"
+            f"  满员自动发车：全员获得以队名命名的状态，持续 {constants.WISH_STATUS_DAYS} 天\n"
+            f"  名额按队名里的日期算（发起日 +{constants.WISH_STATUS_DAYS} 天），一周的名额表见配置 wish_weekly_limits\n"
+            f"{cmd_wish_admin} 列表/已解散/名单/换人/解散/重命名/移出/补位/延期/清空 (诸神)\n"
         )),
         ("feature_qq_admin_enabled", (
             f"[群管] (诸神权限)\n"
@@ -319,15 +346,21 @@ def format_help(config: dict) -> str:
 
 
 def format_gift_request(
-    sender_name: str, receiver_name: str, item_name: str, grade, quantity: int
+    sender_name: str, receiver_name: str, item_name: str, grade, quantity: int,
+    point_cost: Optional[int] = None,
 ) -> str:
     """Format gift notification for receiver."""
     from astrbot_plugin_faith_ladder.item_utils import format_item_display
     display = format_item_display(item_name, grade, quantity)
+    cost_line = (
+        f"\n手续费：{point_cost} 信仰点（不退还）"
+        if point_cost is not None else ""
+    )
     return (
         f"{sender_name} 将 {display} 递向 {receiver_name}\n"
         f"接收方发送「接受道具」接受\n"
         f"接收方发送「拒绝道具」拒绝"
+        f"{cost_line}"
     )
 
 
@@ -470,27 +503,19 @@ def format_prayer_trigger(player_name, player_faith, prayer_faith, delta, config
     if faith_matches:
         god_name = player_faith
         if crit and delta > 0:
-            messages = cfg_get(config, f"prayer_trigger_messages_crit_{prayer_faith}") or cfg_get(config, "prayer_trigger_messages_crit")
-            if not messages:
-                messages = (
-                    PRAYER_CRIT_MESSAGES.get(prayer_faith)
-                    or PRAYER_MESSAGES.get(prayer_faith, {}).get("positive", DEFAULT_PRAYER_POSITIVE)
-                )
+            messages = (
+                PRAYER_CRIT_MESSAGES.get(prayer_faith)
+                or PRAYER_MESSAGES.get(prayer_faith, {}).get("positive", DEFAULT_PRAYER_POSITIVE)
+            )
             template_vars = {"god": god_name, "delta": delta}
         elif delta > 0:
-            messages = cfg_get(config, f"prayer_trigger_messages_positive_{prayer_faith}") or cfg_get(config, "prayer_trigger_messages_positive")
-            if not messages:
-                messages = PRAYER_MESSAGES.get(prayer_faith, {}).get("positive", DEFAULT_PRAYER_POSITIVE)
+            messages = PRAYER_MESSAGES.get(prayer_faith, {}).get("positive", DEFAULT_PRAYER_POSITIVE)
             template_vars = {"god": god_name, "delta": delta}
         elif delta < 0:
-            messages = cfg_get(config, f"prayer_trigger_messages_negative_{prayer_faith}") or cfg_get(config, "prayer_trigger_messages_negative")
-            if not messages:
-                messages = PRAYER_MESSAGES.get(prayer_faith, {}).get("negative", DEFAULT_PRAYER_NEGATIVE)
+            messages = PRAYER_MESSAGES.get(prayer_faith, {}).get("negative", DEFAULT_PRAYER_NEGATIVE)
             template_vars = {"god": god_name, "delta": delta}
         else:
-            messages = cfg_get(config, f"prayer_trigger_messages_neutral_{prayer_faith}") or cfg_get(config, "prayer_trigger_messages_neutral")
-            if not messages:
-                messages = PRAYER_MESSAGES.get(prayer_faith, {}).get("neutral", DEFAULT_PRAYER_NEUTRAL)
+            messages = PRAYER_MESSAGES.get(prayer_faith, {}).get("neutral", DEFAULT_PRAYER_NEUTRAL)
             template_vars = {"god": god_name, "delta": delta}
 
         template = random.choice(messages)
@@ -500,9 +525,7 @@ def format_prayer_trigger(player_name, player_faith, prayer_faith, delta, config
         if delta == 0:
             msg = f"{player_faith}看到了你对{prayer_faith}的祈祷，决定对你进行惩罚……\n{patron_forgave_blasphemy()}"
         else:
-            messages = cfg_get(config, "prayer_trigger_messages_mismatch")
-            if not messages:
-                messages = PRAYER_MESSAGES.get(player_faith, {}).get("mismatch", DEFAULT_PRAYER_MISMATCH)
+            messages = PRAYER_MESSAGES.get(player_faith, {}).get("mismatch", DEFAULT_PRAYER_MISMATCH)
             template_vars = {"god": player_faith, "prayer": prayer_faith, "delta": str(delta)}
             template = random.choice(messages)
             result = render_template(template, template_vars)
@@ -514,6 +537,6 @@ def format_prayer_trigger(player_name, player_faith, prayer_faith, delta, config
         msg += f"\n{streak_line}"
 
     # 开关关闭时（默认）只做氛围互动，明确告知玩家本次不改变实际分数
-    if not (config or {}).get("prayer_score_enabled", False):
+    if not cfg_get(config, "prayer_score_enabled"):
         msg += "\n（本次结果暂时不会影响实际分数）"
     return msg

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.message_formatter import format_help
 from astrbot_plugin_faith_ladder.messages import PERMISSION_DENIED
 from astrbot_plugin_faith_ladder.models import VALID_FAITHS
@@ -97,7 +98,7 @@ class AdminCommandsMixin:
                 yield event.plain_result("用法：天梯榜管理 改名 <旧名> <新名>")
                 return
             old_name, new_name = parts[1], parts[2]
-            max_name_len = self._cfg("player_name_max_length")
+            max_name_len = constants.PLAYER_NAME_MAX_LENGTH
             if len(new_name) > max_name_len:
                 yield event.plain_result(f"玩家名过长，最长 {max_name_len} 个字符。")
                 return
@@ -140,8 +141,8 @@ class AdminCommandsMixin:
             if not target_player:
                 yield event.plain_result(f"在本宇宙未寻找到（{target_name}）")
                 return
-            init_ladder = self._cfg("init_ladder_score")
-            init_pilgrimage = self._cfg("init_pilgrimage_score")
+            init_ladder = constants.INIT_LADDER_SCORE
+            init_pilgrimage = constants.INIT_PILGRIMAGE_SCORE
             updated = await self.db_manager.update_scores(
                 group_id, target_player.player_id,
                 -target_player.ladder_score + init_ladder,
@@ -162,8 +163,8 @@ class AdminCommandsMixin:
                     f"确认请发送：天梯榜管理 全部重置 确认"
                 )
                 return
-            init_ladder = self._cfg("init_ladder_score")
-            init_pilgrimage = self._cfg("init_pilgrimage_score")
+            init_ladder = constants.INIT_LADDER_SCORE
+            init_pilgrimage = constants.INIT_PILGRIMAGE_SCORE
             # 必须把配置里的初始分传下去：reset_all_scores 的默认值是硬编码的 1000/100，
             # 不改配置时看不出差别，改过初始分的群会出现「回复写 A、实际重置成 B」
             count = await self.db_manager.reset_all_scores(
@@ -424,7 +425,7 @@ class AdminCommandsMixin:
     async def _notify_group(self, group_id, text: str) -> None:
         """往群里发一条提示（纯发送通道）。无 context（单测）或会话串未知时静默跳过。
 
-        与赌局播报同构：拿到不 umo 就宁可跳过，也不要发到别的地方去。
+        与祈愿播报同构：拿到不 umo 就宁可跳过，也不要发到别的地方去。
         """
         context = getattr(self, "context", None)
         if context is None or not group_id or not text:

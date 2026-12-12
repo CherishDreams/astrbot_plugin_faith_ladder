@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 from datetime import datetime, timedelta, timezone
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.item_utils import (
     grade_to_storage,
     grade_from_storage,
@@ -56,16 +57,6 @@ def _utc_stamp_after(days: float) -> str:
     """days 天之后的 UTC 时间戳字符串。"""
     return (datetime.now(timezone.utc) + timedelta(days=days)).strftime("%Y-%m-%d %H:%M:%S")
 
-
-def _utc_stamp_after_seconds(seconds: float) -> str:
-    """seconds 秒之后的 UTC 时间戳字符串。
-
-    秒级窗口（如储物空间彩蛋）用它算 expire_at。判定仍是字符串比较，
-    格式与 `_utc_now_stamp()` 一致，所以字典序就是时间序；注意读侧的判定是
-    **严格大于**，因此 seconds <= 0 写出来的记录一落库就已过期。
-    """
-    return (datetime.now(timezone.utc) + timedelta(seconds=seconds)).strftime("%Y-%m-%d %H:%M:%S")
-
 from astrbot_plugin_faith_ladder.models import Player, FAITH_TO_PATH
 
 try:
@@ -82,7 +73,8 @@ class DatabaseManager:
     # only need to be updated here + in _row_to_player).
     _PLAYER_COLUMNS = (
         "player_id, group_id, player_name, class, faith, specific_faith, "
-        "ladder_score, pilgrimage_score, created_at, updated_at, oathbreaker, qq_id"
+        "ladder_score, pilgrimage_score, created_at, updated_at, oathbreaker, qq_id, "
+        "faith_points, lottery_pity"
     )
 
     # current_task() 在非任务上下文里是 None：拿它当持有者占位，保证重入判定
@@ -118,6 +110,8 @@ class DatabaseManager:
                 specific_faith TEXT DEFAULT NULL,
                 ladder_score INTEGER DEFAULT 0,
                 pilgrimage_score INTEGER DEFAULT 0,
+                faith_points INTEGER DEFAULT 0,
+                lottery_pity INTEGER DEFAULT 0,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (player_id, group_id)
@@ -135,6 +129,7 @@ class DatabaseManager:
                 group_id TEXT NOT NULL,
                 ladder_change INTEGER DEFAULT 0,
                 pilgrimage_change INTEGER DEFAULT 0,
+                faith_change INTEGER DEFAULT 0,
                 reason TEXT,
                 operator_id TEXT,
                 timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -201,28 +196,6 @@ class DatabaseManager:
                 PRIMARY KEY (group_id, player_id, hit_date)
             );
 
-            CREATE TABLE IF NOT EXISTS god_wagers (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                group_id TEXT NOT NULL,
-                god TEXT NOT NULL,
-                action TEXT NOT NULL,
-                started_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                ends_at TIMESTAMP NOT NULL,
-                settled INTEGER DEFAULT 0,
-                winner_id TEXT,
-                winner_name TEXT,
-                participant_count INTEGER DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS god_wager_entries (
-                wager_id INTEGER NOT NULL,
-                group_id TEXT NOT NULL,
-                player_id TEXT NOT NULL,
-                player_name TEXT NOT NULL,
-                entered_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (wager_id, player_id)
-            );
-
             CREATE TABLE IF NOT EXISTS gift_daily_accepts (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 group_id TEXT NOT NULL,
@@ -232,18 +205,31 @@ class DatabaseManager:
             CREATE INDEX IF NOT EXISTS idx_gift_accepts_lookup
                 ON gift_daily_accepts(group_id, receiver_id, accept_date);
 
-            -- 储物空间彩蛋的「窗口」：命中一次后的一段时间内，该玩家的每次查询
-            -- 都重放同一条文案（读侧逻辑见 commands/query.py）。
-            -- (group_id, player_id) 主键 = 每人最多一条窗口，重复触发即覆盖，
-            -- 所以行数上界就是玩家数：不建 expire_at 索引、也不接每日清理，
-            -- 过期只靠读时的 `expire_at > now` 判定（与 player_statuses 同口径）。
-            CREATE TABLE IF NOT EXISTS inventory_easter_eggs (
+            -- 经济操作结果/幂等/审计。request_id 为空表示宿主没给 message_id，
+            -- 此时静默跳过幂等，但仍留一条 NULL 记录供「道具抽奖 记录」找回。
+            CREATE TABLE IF NOT EXISTS economy_ops (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 group_id TEXT NOT NULL,
                 player_id TEXT NOT NULL,
-                message TEXT NOT NULL,
-                expire_at TIMESTAMP NOT NULL,
-                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-                PRIMARY KEY (group_id, player_id)
+                operator_id TEXT DEFAULT '',
+                request_id TEXT DEFAULT NULL,
+                op_type TEXT NOT NULL,
+                reply_text TEXT NOT NULL,
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                balance_after INTEGER DEFAULT NULL,
+                created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            );
+            CREATE INDEX IF NOT EXISTS idx_economy_ops_request
+                ON economy_ops(group_id, player_id, op_type, request_id, created_at);
+            CREATE INDEX IF NOT EXISTS idx_economy_ops_recent
+                ON economy_ops(group_id, player_id, op_type, id DESC);
+
+            -- 全群累计抽奖消耗（每满 10000 点提升 A 基础概率 / 降低 C）。
+            -- 无行 = 0；重置时删除该行，避免留下无意义的 0 行。
+            CREATE TABLE IF NOT EXISTS lottery_group_stats (
+                group_id TEXT PRIMARY KEY,
+                invested INTEGER NOT NULL DEFAULT 0,
+                updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             );
 
             CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -340,6 +326,9 @@ class DatabaseManager:
         for _table, _column, _ddl in (
             ("players", "oathbreaker", "INTEGER DEFAULT 0"),
             ("players", "specific_faith", "TEXT DEFAULT NULL"),
+            ("players", "faith_points", "INTEGER DEFAULT 0"),
+            ("players", "lottery_pity", "INTEGER DEFAULT 0"),
+            ("score_history", "faith_change", "INTEGER DEFAULT 0"),
             ("whitelist", "faith", "TEXT DEFAULT NULL"),
             ("player_statuses", "block_actions", "TEXT DEFAULT NULL"),
             # source 记状态来源（'wish' = 祈愿组队写入，NULL = 诸神添加）。队伍状态与
@@ -931,6 +920,8 @@ class DatabaseManager:
             created_at=row[8], updated_at=row[9],
             oathbreaker=bool(row[10]) if len(row) > 10 else False,
             qq_id=row[11] if len(row) > 11 else None,
+            faith_points=row[12] if len(row) > 12 else 0,
+            lottery_pity=row[13] if len(row) > 13 else 0,
         )
 
     async def upsert_player(
@@ -961,7 +952,7 @@ class DatabaseManager:
     async def get_player(self, group_id: str, player_id: str) -> Optional[Player]:
         """Get a player by ID and group."""
         async with self._db.execute(
-            "SELECT player_id, group_id, player_name, class, faith, specific_faith, ladder_score, pilgrimage_score, created_at, updated_at, oathbreaker, qq_id FROM players WHERE player_id = ? AND group_id = ?",
+            f"SELECT {self._PLAYER_COLUMNS} FROM players WHERE player_id = ? AND group_id = ?",
             (player_id, group_id)
         ) as cursor:
             row = await cursor.fetchone()
@@ -1084,7 +1075,7 @@ class DatabaseManager:
         先按 LIMIT 取人、再在上层丢弃低分玩家会让榜上人数不足（低分者占掉了名额）。
         """
         async with self._db.execute(
-            "SELECT player_id, group_id, player_name, class, faith, specific_faith, ladder_score, pilgrimage_score, created_at, updated_at, oathbreaker, qq_id FROM players WHERE group_id = ? AND ladder_score >= ? ORDER BY ladder_score DESC LIMIT ?",
+            f"SELECT {self._PLAYER_COLUMNS} FROM players WHERE group_id = ? AND ladder_score >= ? ORDER BY ladder_score DESC LIMIT ?",
             (group_id, min_ladder_score, limit)
         ) as cursor:
             rows = await cursor.fetchall()
@@ -1093,7 +1084,7 @@ class DatabaseManager:
     async def get_top_players_by_pilgrimage(self, group_id: str, limit: int = 10) -> List[Player]:
         """Get top players by pilgrimage score for a group."""
         async with self._db.execute(
-            "SELECT player_id, group_id, player_name, class, faith, specific_faith, ladder_score, pilgrimage_score, created_at, updated_at, oathbreaker, qq_id FROM players WHERE group_id = ? ORDER BY pilgrimage_score DESC LIMIT ?",
+            f"SELECT {self._PLAYER_COLUMNS} FROM players WHERE group_id = ? ORDER BY pilgrimage_score DESC LIMIT ?",
             (group_id, limit)
         ) as cursor:
             rows = await cursor.fetchall()
@@ -1160,6 +1151,68 @@ class DatabaseManager:
 
         # Return updated player (same connection, no nested open)
         return await self.get_player(group_id, player_id)
+
+    async def update_faith_points(
+        self, group_id: str, player_id: str, delta: int,
+        operator_id: str = "", reason: str = "",
+        commit: bool = True, require_sufficient: bool = False,
+    ) -> Tuple[str, Optional[int]]:
+        """增减信仰点并写流水。返回 (status, balance)。
+
+        status: ok / not_found / insufficient / limit。
+        - 负数且 require_sufficient=True 时用单条条件 UPDATE 原子扣减；
+        - 余额上限只在这里守（10 亿）；100 万/次在命令与批量层限制；
+        - commit=False 供 service 的 transaction() 使用。
+        """
+        delta = int(delta)
+        if delta == 0:
+            player = await self.get_player(group_id, player_id)
+            return ("ok", player.faith_points) if player else ("not_found", None)
+
+        if delta < 0 and require_sufficient:
+            cursor = await self._db.execute(
+                "UPDATE players SET faith_points = faith_points + ?, "
+                "updated_at = CURRENT_TIMESTAMP "
+                "WHERE group_id = ? AND player_id = ? AND faith_points >= ?",
+                (delta, group_id, player_id, -delta),
+            )
+        elif delta > 0:
+            cursor = await self._db.execute(
+                "UPDATE players SET faith_points = faith_points + ?, "
+                "updated_at = CURRENT_TIMESTAMP "
+                "WHERE group_id = ? AND player_id = ? AND faith_points + ? <= ?",
+                (delta, group_id, player_id, delta, constants.FAITH_POINTS_MAX_BALANCE),
+            )
+        else:
+            cursor = await self._db.execute(
+                "UPDATE players SET faith_points = faith_points + ?, "
+                "updated_at = CURRENT_TIMESTAMP "
+                "WHERE group_id = ? AND player_id = ?",
+                (delta, group_id, player_id),
+            )
+
+        if cursor.rowcount <= 0:
+            player = await self.get_player(group_id, player_id)
+            if player is None:
+                return ("not_found", None)
+            return ("limit", player.faith_points) if delta > 0 else ("insufficient", player.faith_points)
+
+        await self._db.execute(
+            "INSERT INTO score_history "
+            "(player_id, group_id, ladder_change, pilgrimage_change, faith_change, reason, operator_id) "
+            "VALUES (?, ?, 0, 0, ?, ?, ?)",
+            (player_id, group_id, delta, reason, operator_id),
+        )
+
+        if commit:
+            await self._db.commit()
+
+        async with self._db.execute(
+            "SELECT faith_points FROM players WHERE group_id = ? AND player_id = ?",
+            (group_id, player_id),
+        ) as cursor2:
+            row = await cursor2.fetchone()
+        return ("ok", row[0] if row else None)
 
     async def set_player_class(
         self, group_id: str, player_id: str,
@@ -1312,6 +1365,10 @@ class DatabaseManager:
             "DELETE FROM gift_daily_accepts WHERE group_id = ? AND receiver_id = ?",
             (group_id, player_id)
         )
+        await self._db.execute(
+            "DELETE FROM economy_ops WHERE group_id = ? AND player_id = ?",
+            (group_id, player_id)
+        )
         await self._db.commit()
         return cursor.rowcount > 0
 
@@ -1397,6 +1454,13 @@ class DatabaseManager:
         )
         await self._db.execute(
             "DELETE FROM gift_daily_accepts WHERE group_id = ?", (group_id,)
+        )
+        await self._db.execute(
+            "DELETE FROM economy_ops WHERE group_id = ?", (group_id,)
+        )
+        # 群级抽奖累计不属于单个玩家；「清空本群」一并归零（明确约定）。
+        await self._db.execute(
+            "DELETE FROM lottery_group_stats WHERE group_id = ?", (group_id,)
         )
         await self._db.commit()
         return cursor.rowcount
@@ -1597,6 +1661,37 @@ class DatabaseManager:
         await self.add_item(group_id, player_id, item_name, quantity, grade=grade)
         return True
 
+    async def add_items_capped(
+        self, group_id: str, player_id: str,
+        items: List[Tuple[str, int, Optional[str]]], capacity: int = 0,
+    ) -> Tuple[List[Tuple[str, int, Optional[str]]], List[Tuple[str, int, Optional[str]]]]:
+        """批量带容量写入，返回 (accepted, rejected)。
+
+        只做一次库存快照，避免十连里逐件 `inventory_state` 的 2N 条查询。
+        事务内调用；不 commit、不开事务。
+        """
+        accepted: List[Tuple[str, int, Optional[str]]] = []
+        rejected: List[Tuple[str, int, Optional[str]]] = []
+        if not items:
+            return accepted, rejected
+        existing_items = await self.get_player_items(group_id, player_id)
+        existing = {(i["item_name"], i["grade"]) for i in existing_items}
+        species = len(existing_items)
+        for item_name, quantity, grade in items:
+            if quantity <= 0:
+                rejected.append((item_name, quantity, grade))
+                continue
+            key = (item_name, grade)
+            if capacity > 0 and key not in existing and species >= capacity:
+                rejected.append((item_name, quantity, grade))
+                continue
+            await self.add_item(group_id, player_id, item_name, quantity, grade=grade)
+            if key not in existing:
+                existing.add(key)
+                species += 1
+            accepted.append((item_name, quantity, grade))
+        return accepted, rejected
+
     async def remove_item(self, group_id: str, player_id: str, item_name: str, quantity: int = None,
                           grade: str = None, require_sufficient: bool = False) -> bool:
         """减少道具。quantity=None 时删除该行。grade 为解析侧三态等级。
@@ -1695,39 +1790,6 @@ class DatabaseManager:
             (group_id, player_id)
         )
         return cursor.rowcount
-
-    # ── 储物空间彩蛋窗口 ──
-
-    async def get_active_inventory_easter_egg(self, group_id: str, player_id: str) -> Optional[str]:
-        """取该玩家当前未过期的彩蛋文案；没有窗口（或已过期）返回 None。
-
-        只读，不删过期行：留着无害——行数上界就是玩家数，且下次触发会覆盖。
-        判定是严格大于（`expire_at > now`），两侧同为 UTC 秒级字符串，字典序即时间序。
-        """
-        async with self._db.execute(
-            "SELECT message FROM inventory_easter_eggs "
-            "WHERE group_id = ? AND player_id = ? AND expire_at > ?",
-            (group_id, player_id, _utc_now_stamp()),
-        ) as cursor:
-            row = await cursor.fetchone()
-        return row[0] if row else None
-
-    async def set_inventory_easter_egg(
-        self, group_id: str, player_id: str, message: str, seconds: float
-    ) -> None:
-        """写下彩蛋窗口：seconds 秒内该玩家的每次查询都重放这条文案。
-
-        自行 commit——调用方在命令路径上，没有外层事务（同 create_wager 的约定）。
-        seconds <= 0 写出的记录一落库就已过期（读侧判定严格大于），调用方应避免。
-        """
-        await self._db.execute(
-            "INSERT INTO inventory_easter_eggs (group_id, player_id, message, expire_at) "
-            "VALUES (?, ?, ?, ?) "
-            "ON CONFLICT(group_id, player_id) DO UPDATE SET "
-            "message = excluded.message, expire_at = excluded.expire_at",
-            (group_id, player_id, message, _utc_stamp_after_seconds(seconds)),
-        )
-        await self._db.commit()
 
     # === 状态 ===
 
@@ -1874,9 +1936,7 @@ class DatabaseManager:
     async def get_all_players_in_group(self, group_id: str) -> List[Player]:
         """获取群内所有玩家（用于批量计算排名）。"""
         async with self._db.execute(
-            "SELECT player_id, group_id, player_name, class, faith, specific_faith, "
-            "ladder_score, pilgrimage_score, created_at, updated_at, oathbreaker, qq_id "
-            "FROM players WHERE group_id = ?",
+            f"SELECT {self._PLAYER_COLUMNS} FROM players WHERE group_id = ?",
             (group_id,)
         ) as cursor:
             rows = await cursor.fetchall()
@@ -1957,65 +2017,6 @@ class DatabaseManager:
         await self._db.commit()
         return cursor.rowcount
 
-    # ── 神明的赌局 ──
-
-    async def create_wager(self, group_id: str, god: str, action: str, seconds: int) -> Optional[int]:
-        """开一场赌局，返回赌局 id。自行 commit（调用方在调度循环里，没有外层事务）。"""
-        from datetime import datetime, timedelta, timezone
-        ends_at = (datetime.now(timezone.utc) + timedelta(seconds=max(0, int(seconds)))).strftime("%Y-%m-%d %H:%M:%S")
-        cursor = await self._db.execute(
-            "INSERT INTO god_wagers (group_id, god, action, ends_at) VALUES (?, ?, ?, ?)",
-            (group_id, god, action, ends_at),
-        )
-        await self._db.commit()
-        return cursor.lastrowid
-
-    async def get_last_wager_started_at(self, group_id: str) -> Optional[float]:
-        """该群最近一次赌局的开局时间（Unix 秒，UTC）；没有记录返回 None。
-
-        用于跨重启的间隔判定：内存里的计时器会随插件重载清零，靠这张表兜底。
-        """
-        from datetime import datetime, timezone
-        async with self._db.execute(
-            "SELECT started_at FROM god_wagers WHERE group_id = ? ORDER BY id DESC LIMIT 1",
-            (group_id,),
-        ) as cursor:
-            row = await cursor.fetchone()
-        if not row or not row[0]:
-            return None
-        try:
-            text = str(row[0]).split(".")[0]
-            dt = datetime.strptime(text, "%Y-%m-%d %H:%M:%S")
-            return dt.replace(tzinfo=timezone.utc).timestamp()
-        except Exception:
-            return None
-
-    async def add_wager_entry(self, wager_id: int, group_id: str, player_id: str, player_name: str) -> bool:
-        """记录一次入局；同一场赌局内同一玩家只记一次。"""
-        try:
-            await self._db.execute(
-                "INSERT INTO god_wager_entries (wager_id, group_id, player_id, player_name) "
-                "VALUES (?, ?, ?, ?)",
-                (wager_id, group_id, player_id, player_name),
-            )
-            await self._db.commit()
-            return True
-        except aiosqlite.IntegrityError:
-            return False  # 已入局（主键拦住）
-        except Exception as e:
-            await self.rollback()
-            logger.error(f"[Wager] 记录入局失败: {e}")
-            return False
-
-    async def finish_wager(self, wager_id: int, winner_id: Optional[str], winner_name: Optional[str], count: int) -> None:
-        """结算落库（谁赢了、多少人参与）。"""
-        await self._db.execute(
-            "UPDATE god_wagers SET settled = 1, winner_id = ?, winner_name = ?, participant_count = ? "
-            "WHERE id = ?",
-            (winner_id, winner_name, int(count), wager_id),
-        )
-        await self._db.commit()
-
     async def close(self):
         """Close the persistent database connection."""
         if self._db:
@@ -2055,6 +2056,26 @@ class DatabaseManager:
                 raise
             await self.commit()
 
+    @contextlib.asynccontextmanager
+    async def transaction_savepoint(self):
+        """只回滚块内写入的事务边界（SAVEPOINT）。
+
+        与 transaction() 的区别：失败时只撤销块内语句，不碰块外尚未提交的写入。
+        赠送发起会扣道具、扣手续费、写 pending，失败必须整体撤销；但测试/调用方
+        可能在同一个连接上刚写过别的数据（尚未 commit），不能把那些一起回滚。
+        块内仍应传 `commit=False`；成功时统一提交。
+        """
+        async with self._write_guard():
+            await self._db.execute("SAVEPOINT faith_ladder_tx")
+            try:
+                yield
+            except BaseException:
+                await self._db.execute("ROLLBACK TO faith_ladder_tx")
+                await self._db.execute("RELEASE faith_ladder_tx")
+                raise
+            await self._db.execute("RELEASE faith_ladder_tx")
+            await self.commit()
+
     async def commit(self):
         """Commit the current transaction. Exposed for multi-step atomic operations."""
         if self._db:
@@ -2072,8 +2093,13 @@ class DatabaseManager:
 
     async def save_pending_gift(self, group_id: str, receiver_id: str,
                                  sender_id: str, sender_name: str,
-                                 receiver_name: str, items_json: str) -> bool:
-        """保存待处理赠送记录。若该接收方已有待处理赠送则返回 False（不覆盖已有记录）。"""
+                                 receiver_name: str, items_json: str,
+                                 commit: bool = True) -> bool:
+        """保存待处理赠送记录。若该接收方已有待处理赠送则返回 False（不覆盖已有记录）。
+
+        commit=False 供赠送事务使用：冲突时不在这里 rollback，交给外层
+        transaction() 一并回滚；成功时也不提前提交。
+        """
         try:
             await self._db.execute(
                 "INSERT INTO pending_gifts "
@@ -2081,10 +2107,12 @@ class DatabaseManager:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (group_id, receiver_id, sender_id, sender_name, receiver_name, items_json)
             )
-            await self._db.commit()
+            if commit:
+                await self._db.commit()
             return True
         except aiosqlite.IntegrityError:
-            await self.rollback()
+            if commit:
+                await self.rollback()
             return False
 
     async def get_pending_gift(self, group_id: str, receiver_id: str) -> Optional[dict]:
@@ -2137,6 +2165,155 @@ class DatabaseManager:
                     "items": json.loads(row[5]),
                 })
             return result
+
+    async def get_lottery_group_invested(self, group_id: str) -> int:
+        """本群累计抽奖消耗；无记录返回 0。"""
+        async with self._db.execute(
+            "SELECT invested FROM lottery_group_stats WHERE group_id = ?",
+            (group_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        return max(0, int(row[0])) if row else 0
+
+    async def add_lottery_group_invested(
+        self, group_id: str, amount: int, commit: bool = True
+    ) -> int:
+        """增加本群累计抽奖消耗并返回新值；amount <= 0 时只读当前值。"""
+        amount = int(amount)
+        if amount <= 0:
+            return await self.get_lottery_group_invested(group_id)
+        await self._db.execute(
+            "INSERT INTO lottery_group_stats (group_id, invested, updated_at) "
+            "VALUES (?, ?, CURRENT_TIMESTAMP) "
+            "ON CONFLICT(group_id) DO UPDATE SET "
+            "invested = invested + excluded.invested, updated_at = CURRENT_TIMESTAMP",
+            (group_id, amount),
+        )
+        async with self._db.execute(
+            "SELECT invested FROM lottery_group_stats WHERE group_id = ?",
+            (group_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if commit:
+            await self._db.commit()
+        return max(0, int(row[0])) if row else 0
+
+    async def reset_lottery_group_invested(
+        self, group_id: str, commit: bool = True
+    ) -> int:
+        """清空本群累计抽奖消耗并返回旧值；无记录返回 0。
+
+        先 SELECT 再 DELETE 在同一个公开方法内完成，整个方法持有写锁；
+        不会与抽奖事务交错，也不会读到旧值后覆盖新累计。
+        """
+        async with self._db.execute(
+            "SELECT invested FROM lottery_group_stats WHERE group_id = ?",
+            (group_id,),
+        ) as cursor:
+            row = await cursor.fetchone()
+        old = max(0, int(row[0])) if row else 0
+        await self._db.execute(
+            "DELETE FROM lottery_group_stats WHERE group_id = ?",
+            (group_id,),
+        )
+        if commit:
+            await self._db.commit()
+        return old
+
+    async def set_lottery_pity(
+        self, group_id: str, player_id: str, pity: int, commit: bool = True
+    ) -> bool:
+        """写入连续未出 A 的次数。事务内调用传 commit=False。"""
+        cursor = await self._db.execute(
+            "UPDATE players SET lottery_pity = ?, updated_at = CURRENT_TIMESTAMP "
+            "WHERE group_id = ? AND player_id = ?",
+            (max(0, int(pity)), group_id, player_id),
+        )
+        if commit:
+            await self._db.commit()
+        return cursor.rowcount > 0
+
+    async def get_economy_op(
+        self, group_id: str, player_id: str, op_type: str,
+        request_id: str, max_age_minutes: int = 1440,
+    ) -> Optional[dict]:
+        """取同一条消息最近的已提交操作（幂等回放）。只回放时间窗内的记录。"""
+        if not request_id:
+            return None
+        cutoff = (
+            datetime.now(timezone.utc) - timedelta(minutes=max(1, int(max_age_minutes)))
+        ).strftime("%Y-%m-%d %H:%M:%S")
+        async with self._db.execute(
+            "SELECT reply_text, payload_json, balance_after, created_at "
+            "FROM economy_ops "
+            "WHERE group_id = ? AND player_id = ? AND op_type = ? "
+            "AND request_id = ? AND created_at >= ? "
+            "ORDER BY id DESC LIMIT 1",
+            (group_id, player_id, op_type, request_id, cutoff),
+        ) as cursor:
+            row = await cursor.fetchone()
+        if not row:
+            return None
+        return {
+            "reply_text": row[0],
+            "payload_json": row[1],
+            "balance_after": row[2],
+            "created_at": row[3],
+        }
+
+    async def save_economy_op(
+        self, group_id: str, player_id: str, operator_id: str,
+        request_id: Optional[str], op_type: str, reply_text: str,
+        payload_json: str = "{}", balance_after: Optional[int] = None,
+        commit: bool = True,
+    ) -> None:
+        """落一条已提交结果；每人每 op_type 只保留最近 50 条。"""
+        await self._db.execute(
+            "INSERT INTO economy_ops "
+            "(group_id, player_id, operator_id, request_id, op_type, reply_text, "
+            "payload_json, balance_after) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                group_id, player_id, str(operator_id or ""), request_id or None,
+                op_type, reply_text, payload_json, balance_after,
+            ),
+        )
+        await self._db.execute(
+            "DELETE FROM economy_ops WHERE group_id = ? AND player_id = ? AND op_type = ? "
+            "AND id NOT IN ("
+            "  SELECT id FROM economy_ops "
+            "  WHERE group_id = ? AND player_id = ? AND op_type = ? "
+            "  ORDER BY id DESC LIMIT ?"
+            ")",
+            (
+                group_id, player_id, op_type,
+                group_id, player_id, op_type,
+                constants.LOTTERY_ECONOMY_RECORD_KEEP,
+            ),
+        )
+        if commit:
+            await self._db.commit()
+
+    async def get_recent_draws(
+        self, group_id: str, player_id: str, limit: int = 1
+    ) -> List[dict]:
+        """最近抽奖结果（供「道具抽奖 记录」）。"""
+        async with self._db.execute(
+            "SELECT reply_text, payload_json, balance_after, created_at "
+            "FROM economy_ops "
+            "WHERE group_id = ? AND player_id = ? AND op_type = 'draw' "
+            "ORDER BY id DESC LIMIT ?",
+            (group_id, player_id, max(1, int(limit))),
+        ) as cursor:
+            rows = await cursor.fetchall()
+        return [
+            {
+                "reply_text": r[0],
+                "payload_json": r[1],
+                "balance_after": r[2],
+                "created_at": r[3],
+            }
+            for r in rows
+        ]
 
     # ── Prayer Daily Hits ──
 

@@ -25,6 +25,7 @@ SERVICES = {
     "_qq_admin": ("qq_admin_handle.py", "QQAdminHandler"),
     "_scheduler": ("scheduler_service.py", "SchedulerService"),
     "wish_service": ("wish_service.py", "WishService"),
+    "lottery_service": ("lottery_service.py", "LotteryService"),
 }
 
 # 由框架注入、不在插件类里赋值的属性

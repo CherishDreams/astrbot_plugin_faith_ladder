@@ -1,0 +1,113 @@
+"""
+固定数值常量。
+
+3.10.1 起，除 `_conf_schema.json` 里保留的少数运维项外，所有调参项都收敛到这里。
+改这些值需要改代码并重新发布；WebUI 不再暴露。
+
+约定：
+- 这里的值必须与 3.9.10 的 schema 默认值一致（迁移时逐项核对过）；
+- 调用方直接引用模块属性（`constants.X`），不要 `from constants import X`，
+  否则测试 monkeypatch 不到。
+"""
+
+# ========== 排行榜 ==========
+
+LEADERBOARD_DISPLAY_LIMIT = 10
+LEADERBOARD_MIN_LADDER_SCORE = 1100
+LEADERBOARD_CACHE_TTL = 120
+
+TIER_THRESHOLDS = [0, 1000, 1100, 1300, 1600, 2000, 2600, 3500, 5000]
+TIER_MARKS = ["☽", "☿", "♀", "♁", "♂", "♃", "♄", "♅", "☉"]
+
+# ========== 冷却 ==========
+
+LADDER_COOLDOWN_SECONDS = 600   # 天梯榜/觐见榜/批量录入/立誓/弃誓
+WISH_COOLDOWN_SECONDS = 3       # 祈愿加入/退出/我的/随机
+
+# ========== 录入与玩家 ==========
+
+INIT_LADDER_SCORE = 1000
+INIT_PILGRIMAGE_SCORE = 100
+PLAYER_NAME_MAX_LENGTH = 20
+
+# ========== 祈愿试炼 ==========
+
+WISH_DEFAULT_CAPACITY = 6
+WISH_MAX_CAPACITY = 12
+WISH_NAME_MAX_LENGTH = 16
+WISH_STATUS_DAYS = 3
+WISH_STATUS_KEEP = 3
+WISH_LIST_LIMIT = 2
+WISH_BROADCAST_THROTTLE_SECONDS = 60
+WISH_REMINDER_MINUTES = 15
+WISH_DISBAND_MINUTES = 45
+WISH_HISTORY_RETENTION_DAYS = 7
+
+# ========== 运维 ==========
+
+BACKUP_RETENTION_DAYS = 7
+SCORE_HISTORY_RETENTION_DAYS = 90
+
+# ========== 祷词分值 ==========
+
+PRAYER_SCORE_MIN = -2
+PRAYER_SCORE_MAX = 2
+PRAYER_BLASPHEMY_SCORE_MIN = -2
+PRAYER_BLASPHEMY_SCORE_MAX = 0
+
+# ========== 道具抽奖 ==========
+
+LOTTERY_SINGLE_COST = 160
+LOTTERY_TEN_COST = 1500
+LOTTERY_TEN_COUNT = 10
+
+# 单次掷骰概率；余下 0.01 为空奖。保底会把实际 A 占比抬高，见 README。
+LOTTERY_A_RATE = 0.04
+LOTTERY_B_RATE = 0.35
+LOTTERY_C_RATE = 0.60
+LOTTERY_PITY_LIMIT = 10
+
+# 每个后台信仰的奖池构成；抽奖结果会带出信仰，方便玩家找对应神明
+LOTTERY_POOL_PER_FAITH = {"C": 2, "B": 2, "A": 1}
+
+# 全群累计抽奖消耗：每满 10000 点，A 基础概率 +1 个百分点、C -1 个百分点。
+# A 最高 8%，即 4 档 / 40000 点；B 35% 与空奖 1% 不变。
+LOTTERY_INVEST_UNIT = 10_000
+LOTTERY_INVEST_RATE_STEP = 0.01
+LOTTERY_A_RATE_MAX = 0.08
+LOTTERY_INVEST_MAX_STEPS = 4
+
+# 分解价；高等级暂按 200 统一，后续可在此分别定价。
+DECOMPOSE_VALUES = {
+    "C": 50,
+    "B": 90,
+    "A": 200,
+    "S": 200,
+    "SS": 200,
+    "SSS": 200,
+}
+
+# 单次诸神发/扣上限；余额上限；内部分解/折算只受余额上限约束。
+FAITH_POINTS_MAX_ADMIN_DELTA = 1_000_000
+FAITH_POINTS_MAX_BALANCE = 1_000_000_000
+
+LOTTERY_MAX_DECOMPOSE_QUANTITY = 9999
+LOTTERY_POOL_ITEM_NAME_MAX_LENGTH = 30
+LOTTERY_REQUEST_ID_MAX_LENGTH = 128
+LOTTERY_COOLDOWN_SECONDS = 60
+LOTTERY_LIST_COOLDOWN_SECONDS = 3600
+LOTTERY_ECONOMY_RECORD_KEEP = 50
+LOTTERY_REPLAY_MINUTES = 1440
+
+# ========== 赠送道具 ==========
+
+# 每件手续费（信仰点）；按实际扣下的等级 × 数量计。
+# 无等级或非标准等级不可赠送；成功后手续费不退。
+GIFT_POINT_COSTS = {
+    "C": 10,
+    "B": 20,
+    "A": 30,
+    "S": 40,
+    "SS": 50,
+    "SSS": 60,
+}

@@ -153,9 +153,8 @@ def split_rename_pair(rest: str) -> Optional[Tuple[str, str]]:
 def render_template(template: str, values: Optional[dict] = None) -> str:
     """替换文案里的 {name} 占位符，其余花括号一律原样保留。
 
-    **不要用 str.format**：文案池是给诸神在 WebUI 里改的（`prayer_trigger_messages_*`、
-    `wager_messages_*`、`wish_messages_*`、`oath_text_*` 等），里面写 markdown 表格、
-    JSON 示例或落单的 '{' 都很正常，而 format 会分别抛：
+    **不要用 str.format**：文案里写 markdown 表格、JSON 示例或落单的 '{' 都很正常
+    （3.10.1 起文案改为代码常量，但改文案的人同样可能写出这些），而 format 会分别抛：
 
     - `KeyError`——写了不认识的占位符（`{player}` 当成 `{god}` 用了）
     - `ValueError: Single '{' encountered in format string`——有个没闭合的 '{'

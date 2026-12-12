@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Callable, List, Optional, Tuple
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.db_manager import (
     BEIJING_TZ,
     STATUS_SOURCE_WISH,
@@ -42,9 +43,6 @@ MIN_CAPACITY = 2
 
 # 「加开」值的上限（累计）：防手滑，单日最多 = 星期表 + 9
 MAX_SLOT_BONUS = 9
-
-# 发起播报的同人节流默认窗口（秒）；schema 缺该键时的回落值
-DEFAULT_BROADCAST_THROTTLE_SECONDS = 60
 
 # 队伍状态 → 展示名
 STATUS_LABELS = {
@@ -88,54 +86,40 @@ class WishService:
 
     # ── 配置 ──
 
+    # 3.10.1 起除 groups / weekly_limits 外，其它数值固定为代码常量。
     def _cfg(self, key: str):
         return cfg_get(self._get_config() or {}, key)
 
-    def _int_cfg(self, key: str, fallback: int, minimum: int) -> int:
-        try:
-            value = int(self._cfg(key))
-        except (TypeError, ValueError):
-            return fallback
-        return max(minimum, value)
-
     def default_capacity(self) -> int:
-        return self._int_cfg("wish_default_capacity", 6, MIN_CAPACITY)
+        return constants.WISH_DEFAULT_CAPACITY
 
     def max_capacity(self) -> int:
-        return self._int_cfg("wish_max_capacity", 12, MIN_CAPACITY)
+        return constants.WISH_MAX_CAPACITY
 
     def name_max_length(self) -> int:
-        return self._int_cfg("wish_name_max_length", 16, 1)
+        return constants.WISH_NAME_MAX_LENGTH
 
     def status_days(self) -> int:
-        return self._int_cfg("wish_status_days", 3, 1)
+        return constants.WISH_STATUS_DAYS
 
     def status_keep(self) -> int:
-        return self._int_cfg("wish_status_keep", 3, 1)
+        return constants.WISH_STATUS_KEEP
 
     def list_limit(self) -> int:
         """本群同时允许的招募中队伍数（同时也是大厅展示上限）。"""
-        return self._int_cfg("wish_list_limit", 2, 1)
+        return constants.WISH_LIST_LIMIT
 
     def broadcast_throttle_seconds(self) -> int:
-        """同一人在同一群重复**发起**时的播报节流窗口（秒）；0 = 不节流。
-
-        节流只压播报、不压动作：发起照常成功，只是短时间内不再往群里发第二条。
-        容忍「schema 里没有这个键」——部署时可能出现「新代码 + 旧 schema」的顺序，
-        那时 `_cfg` 会回落到调用方默认值，不能因此炸。
-        """
-        try:
-            return max(0, int(self._cfg("wish_broadcast_throttle_seconds")))
-        except (TypeError, ValueError):
-            return DEFAULT_BROADCAST_THROTTLE_SECONDS
+        """同一人在同一群重复**发起**时的播报节流窗口（秒）；0 = 不节流。"""
+        return constants.WISH_BROADCAST_THROTTLE_SECONDS
 
     def reminder_minutes(self) -> int:
         """缺人提醒间隔；0 = 不提醒。"""
-        return self._int_cfg("wish_reminder_minutes", 15, 0)
+        return constants.WISH_REMINDER_MINUTES
 
     def disband_minutes(self) -> int:
         """招募等待上限；0 = 不自动解散。"""
-        return self._int_cfg("wish_disband_minutes", 45, 0)
+        return constants.WISH_DISBAND_MINUTES
 
     def groups(self) -> List[str]:
         raw = self._cfg("wish_groups") or []

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from astrbot.api.event import AstrMessageEvent
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import COOLDOWN_MSG, PERMISSION_DENIED
 
@@ -35,7 +36,7 @@ class ScoreboardCommandsMixin:
             return
 
         # Cooldown check（同一冷却窗口只提示一次，之后静默）
-        cooldown_seconds = self._cfg("ladder_cooldown_seconds")
+        cooldown_seconds = constants.LADDER_COOLDOWN_SECONDS
         cd_key = f"{user_id}:ladder"
         blocked, cd_msg = cooldown_check(
             self.cooldown_manager, cd_key, cooldown_seconds, COOLDOWN_MSG
@@ -48,9 +49,9 @@ class ScoreboardCommandsMixin:
         self.cooldown_manager.set_cooldown(cd_key)
 
         group_id = self._get_group_id(event)
-        limit = self._cfg("ladder_display_limit")
-        # 榜单门槛：低于该分的玩家不上榜（0 表示不过滤）
-        min_ladder_score = self._cfg("leaderboard_min_ladder_score")
+        limit = constants.LEADERBOARD_DISPLAY_LIMIT
+        # 榜单门槛：低于该分的玩家不上榜（固定 1100）
+        min_ladder_score = constants.LEADERBOARD_MIN_LADDER_SCORE
         text = await self.ladder_service.get_leaderboard_text(group_id, limit, min_ladder_score)
 
         # 默认使用合并转发，失败时回退为纯文本
@@ -74,7 +75,7 @@ class ScoreboardCommandsMixin:
             return
 
         # Cooldown check（同一冷却窗口只提示一次，之后静默）
-        cooldown_seconds = self._cfg("ladder_cooldown_seconds")
+        cooldown_seconds = constants.LADDER_COOLDOWN_SECONDS
         cd_key = f"{user_id}:pilgrimage"
         blocked, cd_msg = cooldown_check(
             self.cooldown_manager, cd_key, cooldown_seconds, COOLDOWN_MSG
@@ -87,7 +88,7 @@ class ScoreboardCommandsMixin:
         self.cooldown_manager.set_cooldown(cd_key)
 
         group_id = self._get_group_id(event)
-        limit = self._cfg("ladder_display_limit")
+        limit = constants.LEADERBOARD_DISPLAY_LIMIT
         text = await self.ladder_service.get_pilgrimage_leaderboard_text(group_id, limit)
 
         # 默认使用合并转发，失败时回退为纯文本

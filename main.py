@@ -36,6 +36,7 @@ try:
     from astrbot_plugin_faith_ladder.qq_admin_handle import QQAdminHandler
     from astrbot_plugin_faith_ladder.faith_messages import FAITH_MESSAGES, GENERIC_GOD_MESSAGES
     from astrbot_plugin_faith_ladder.wish_service import WishService
+    from astrbot_plugin_faith_ladder.lottery_service import LotteryService
     from astrbot_plugin_faith_ladder.commands import (
         QueryCommandsMixin,
         ScoreboardCommandsMixin,
@@ -46,11 +47,11 @@ try:
         AdminCommandsMixin,
         PrayerCommandsMixin,
         WishCommandsMixin,
+        LotteryCommandsMixin,
         SharedSendMixin,
         QuoteReplyMixin,
         ConfigMixin,
         GateMixin,
-        WagerMixin,
     )
 except ImportError as e:
     # 逐文件上传（只传新增文件、漏了被改的老文件）会让包内导入失败，而日志里只有一句
@@ -73,8 +74,8 @@ except ImportError as e:
 @register(
     "astrbot_plugin_faith_ladder",
     "custom",
-    "双积分排名插件，登神之路+觐见之梯双榜展示，支持弃誓/立誓系统、批量录入、道具储物空间与赠送、祈愿试炼组队、QQ群管指令，文案取《诸神愚戏》原文用词，适用于社群活动积分管理。仅支持群聊使用。",
-    "3.9.10"
+    "双积分排名插件，登神之路+觐见之梯双榜展示，支持弃誓/立誓系统、批量录入、道具储物空间与赠送（手续费）、全群累计抽奖概率与诸神管理、祈愿试炼组队、QQ群管指令，文案取《诸神愚戏》原文用词，适用于社群活动积分管理。仅支持群聊使用。",
+    "4.1.0"
 )
 class FaithLadderPlugin(
     ScoreboardCommandsMixin,
@@ -85,12 +86,12 @@ class FaithLadderPlugin(
     AdminCommandsMixin,
     PrayerCommandsMixin,
     WishCommandsMixin,
+    LotteryCommandsMixin,
     QueryCommandsMixin,
     SharedSendMixin,
     QuoteReplyMixin,
     ConfigMixin,
     GateMixin,
-    WagerMixin,
     Star,
 ):
     """信仰游戏天梯排行榜插件。
@@ -105,10 +106,9 @@ class FaithLadderPlugin(
         self.config = config or {}
         self.data_dir = self._get_data_dir()
         self.db_manager = DatabaseManager(self.data_dir)
-        # 榜单缓存时长走配置（WebUI 改完立即生效；0 = 不缓存）
+        # 榜单缓存时长固定 120s；config_getter 仍用于 inventory_capacity
         self.ladder_service = LadderService(
             self.db_manager,
-            ttl_getter=lambda: self._cfg("leaderboard_cache_seconds"),
             config_getter=lambda: dict(self.config),
         )
         self.cooldown_manager = CooldownManager()
@@ -131,6 +131,10 @@ class FaithLadderPlugin(
             self.db_manager,
             get_config=lambda: dict(self.config),
         )
+        self.lottery_service = LotteryService(
+            self.db_manager,
+            capacity_getter=self.ladder_service.inventory_capacity,
+        )
         self._qq_admin = QQAdminHandler(
             check_perm_fn=self.permission_service.check_score_permission,
             # 群管指令本质是群务：超管或该群的群主/群管理员都可以执行。
@@ -142,9 +146,7 @@ class FaithLadderPlugin(
         )
 
         # 祷词触发缓存
-        self._wagers: dict = {}       # group_id -> 进行中的赌局
         self._group_umos: dict = {}   # group_id -> 会话标识（定时任务发消息要用完整 umo）
-        self._wager_last: dict = {}   # group_id -> 上次开局时间（单调时钟）
         self._prayer_cache = {}  # {normalized_prayer: faith}
         self._command_prefixes = set()
         self._build_prayer_cache()
@@ -207,23 +209,29 @@ class FaithLadderPlugin(
         except Exception as e:
             logger.warning(f"[SpecificClasses] 加载具体职业映射失败: {e}")
 
-    def _warn_deprecated_config_whitelist(self):
-        """WebUI 的 whitelist 配置已废弃：残留非空时提醒一次，且不迁移。
+    def _warn_removed_config_keys(self):
+        """3.10.1 起大量配置项被移除：残留键提醒一次，且不迁移。
 
-        不提醒的话，"配置里明明配着人、权限却不生效"会被当成 bug 来排查——
-        白名单现在只存在 DB 里。
+        不提醒的话，「配置里明明配着、实际却不生效」会被当成 bug 来排查。
+        只统计不在当前 schema、且不以 `_` 开头的键（宿主内部键不报）。
         """
-        stale = self._cfg("whitelist")
-        if stale:
-            logger.warning(
-                f"[Whitelist] WebUI 的 whitelist 配置已废弃，其中 {len(stale)} 条不会生效"
-                f"（也不迁移）；请改用「白名单 add <QQ> [信仰]」管理诸神"
-            )
+        from astrbot_plugin_faith_ladder.plugin_config import schema_keys
+
+        known = set(schema_keys())
+        stale = [
+            str(key) for key in (self.config or {})
+            if str(key) not in known and not str(key).startswith("_")
+        ]
+        if not stale:
+            return
+        preview = "、".join(stale[:12])
+        suffix = f" 等 {len(stale)} 项" if len(stale) > 12 else ""
+        logger.warning(f"[Config] 检测到已废弃配置项，其值不再生效：{preview}{suffix}")
 
     async def initialize(self):
         """插件加载：建库与迁移、启动调度器、注册群成员变动监听。"""
         await self.db_manager.initialize()
-        self._warn_deprecated_config_whitelist()
+        self._warn_removed_config_keys()
         from astrbot_plugin_faith_ladder.scheduler_service import SchedulerService
 
         async def send_to_group(group_id: str, content):
@@ -261,7 +269,6 @@ class FaithLadderPlugin(
             cleanup_expired_gifts=self.ladder_service.cleanup_expired_gifts,
             notify_gift_timeout=send_to_group,
             backup_db=self.db_manager.backup_to,
-            wager_tick=self._wager_tick,
             wish_tick=self._wish_tick,
         )
         await self._scheduler.start()
@@ -296,7 +303,7 @@ class FaithLadderPlugin(
     def _get_group_id(self, event: AstrMessageEvent) -> str:
         """取事件所属群号（字符串）。插件仅支持群聊，私聊场景会取不到 group_id。
 
-        顺手记下该群的会话标识：定时任务（赌局开局/开奖、赠送超时通知）手里没有
+        顺手记下该群的会话标识：定时任务（赠送超时通知、祈愿提醒）手里没有
         event，而发消息需要一个完整会话串。
         """
         group_id = str(event.message_obj.group_id)
@@ -308,7 +315,7 @@ class FaithLadderPlugin(
 
         旧写法 `group:<群号>` 只有两段，v4 的 send_message 会直接报
         「不合法的 session 字符串: not enough values to unpack (expected 3, got 2)」——
-        赌局开奖消息就是这样被丢掉的，所以这里必须在收到群消息时把真实 umo 存下来。
+        定时播报消息就是这样被丢掉的，所以这里必须在收到群消息时把真实 umo 存下来。
         """
         umo = getattr(event, "unified_msg_origin", None)
         if umo and group_id:
@@ -872,14 +879,6 @@ class FaithLadderPlugin(
         async for result in self._rename_status_impl(event):
             yield result
 
-    # === 神明的赌局 ===
-
-    @filter.command("赌局", alias={"wager", "神明赌局"})
-    async def cmd_wager(self, event: AstrMessageEvent):
-        """手动抛下一场「神明的赌局」（需开启 wager_enabled；诸神/管理员）"""
-        async for result in self._wager_open_impl(event):
-            yield result
-
     # === 祈愿试炼（组队）===
     # 队名由系统生成（玩家不能自定义），满员自动发车，全员获得以队名命名的状态。
 
@@ -923,6 +922,46 @@ class FaithLadderPlugin(
     async def cmd_wish_admin(self, event: AstrMessageEvent):
         """祈愿试炼的诸神治理。格式: 祈愿管理 <操作> [参数]"""
         async for result in self._wish_admin_impl(event):
+            yield result
+
+    # === 道具抽奖 / 信仰点 ===
+
+    @filter.command("道具抽奖", alias={"抽奖", "lottery"})
+    async def cmd_lottery_draw(self, event: AstrMessageEvent):
+        """道具抽奖：单抽 / 十连 / 记录。"""
+        async for result in self._lottery_draw_impl(event):
+            yield result
+
+    @filter.command("抽奖列表", alias={"道具列表", "奖池列表", "lotterylist"})
+    async def cmd_lottery_list(self, event: AstrMessageEvent):
+        """诸神查看奖池与当前全群概率。"""
+        async for result in self._lottery_list_impl(event):
+            yield result
+
+    @filter.command(
+        "重置抽奖概率", alias={"重置抽奖投入", "resetlotteryrate"}
+    )
+    async def cmd_reset_lottery_rate(self, event: AstrMessageEvent):
+        """诸神重置本群抽奖累计投入。"""
+        async for result in self._reset_lottery_rate_impl(event):
+            yield result
+
+    @filter.command("道具分解", alias={"分解道具", "decompose"})
+    async def cmd_lottery_decompose(self, event: AstrMessageEvent):
+        """按编号或名字分解道具。"""
+        async for result in self._lottery_decompose_impl(event):
+            yield result
+
+    @filter.command("赐予信仰点", alias={"givefaith"})
+    async def cmd_grant_faith_points(self, event: AstrMessageEvent):
+        """诸神赐予信仰点。"""
+        async for result in self._grant_faith_points_impl(event):
+            yield result
+
+    @filter.command("扣除信仰点", alias={"takefaith"})
+    async def cmd_take_faith_points(self, event: AstrMessageEvent):
+        """诸神扣除信仰点。"""
+        async for result in self._take_faith_points_impl(event):
             yield result
 
     # === 赠送道具 ===

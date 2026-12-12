@@ -1,9 +1,9 @@
 """
-文案池占位符渲染：不许再用 str.format 套诸神可编辑的文案。
+文案占位符渲染：不许再用 str.format 套模板文案。
 
-为什么值得一整份测试：`prayer_trigger_messages_*` / `wager_messages_*` /
-`wish_messages_*` / `oath_text_*` 都是诸神在 WebUI 里能改的，schema 的 hint 还在
-教他们写 `{god}`、`{delta}`。而 `str.format` 对这类文本有两个必炸的口子：
+3.10.1 起文案改为代码常量（`PRAYER_MESSAGES` / `WISH_MESSAGES` / `OATH_TEXTS`），
+但改文案的人同样可能写出 `{player}` 这种错占位符或没闭合的 `{`。`str.format`
+对这两类文本有两个必炸的口子：
 
 - `{player}` 这种写错的占位符 → `KeyError`
 - 没闭合的 `{`（想写 markdown 表格、JSON 示例，或单纯手滑）→
@@ -28,8 +28,8 @@ from astrbot_plugin_faith_ladder.wish_service import WishService
 ROOT = Path(__file__).resolve().parent.parent
 PRODUCTION_FILES = sorted(ROOT.glob("*.py")) + sorted((ROOT / "commands").glob("*.py"))
 
-# 这些函数的返回值是"诸神在配置里写的文案"，拿到它们的文本就必须走 render_template
-CONFIG_TEXT_SOURCES = {"cfg_get", "pick_wish_line", "pick_wager_line"}
+# 这些函数的返回值是"诸神可能写过的文案"，拿到它们的文本就必须走 render_template
+CONFIG_TEXT_SOURCES = {"cfg_get", "pick_wish_line"}
 
 
 class TestRenderTemplate:
@@ -95,10 +95,7 @@ PRAYER = "感孕众生衔育自然"   # schema 默认祷词之一，恰好 8 个
 # 固定分值区间（min == max）让 delta 恒为 2：不落在上限，因此走 positive 分支而不是 crit
 BASE_CONFIG = {
     "prayer_trigger_groups": [GROUP],
-    "prayer_text_诞育": [PRAYER],
     "prayer_score_enabled": True,
-    "prayer_score_min": 2,
-    "prayer_score_max": 2,
 }
 
 
@@ -133,10 +130,13 @@ class _Event:
 
 
 @pytest_asyncio.fixture
-async def plugin(stubbed_astrbot):
+async def plugin(stubbed_astrbot, monkeypatch):
     """起一个真插件（桩掉 astrbot），登记一名只有具体信仰的玩家。"""
     import astrbot_plugin_faith_ladder.main as m
+    from astrbot_plugin_faith_ladder import constants
 
+    monkeypatch.setattr(constants, "PRAYER_SCORE_MIN", 2)
+    monkeypatch.setattr(constants, "PRAYER_SCORE_MAX", 2)
     p = m.FaithLadderPlugin(m.Context(), dict(BASE_CONFIG))
     await p.initialize()
     await p.db_manager.upsert_player(GROUP, "name:张三", "张三")
@@ -175,10 +175,12 @@ class TestPrayerMessageWithBrokenBraces:
         ],
     )
     async def test_broken_text_still_replies_and_still_writes_score(
-        self, plugin, pool_text, must_survive_verbatim
+        self, plugin, pool_text, must_survive_verbatim, monkeypatch
     ):
+        import astrbot_plugin_faith_ladder.prayer_messages as pm
+
         before = await _pilgrimage(plugin)
-        plugin.config["prayer_trigger_messages_positive"] = [pool_text]
+        monkeypatch.setitem(pm.PRAYER_MESSAGES["诞育"], "positive", [pool_text])
 
         replies = await _pray(plugin, _Event(PLAYER_QQ, PRAYER))
 
@@ -190,9 +192,11 @@ class TestPrayerMessageWithBrokenBraces:
         )
         assert await _pilgrimage(plugin) - before == 2, "分数必须照常写入"
 
-    async def test_healthy_text_still_renders_placeholders(self, plugin):
+    async def test_healthy_text_still_renders_placeholders(self, plugin, monkeypatch):
         """正常文案不受影响：占位符照旧替换。"""
-        plugin.config["prayer_trigger_messages_positive"] = ["{god}赐你{delta}分"]
+        import astrbot_plugin_faith_ladder.prayer_messages as pm
+
+        monkeypatch.setitem(pm.PRAYER_MESSAGES["诞育"], "positive", ["{god}赐你{delta}分"])
 
         replies = await _pray(plugin, _Event(PLAYER_QQ, PRAYER))
 
@@ -203,8 +207,8 @@ class TestPrayerMessageWithBrokenBraces:
 class TestWishLineBrokenBraces:
     """祈愿播报走同一条渲染路径（原先的 try/except 漏了 ValueError）。"""
 
-    def _service(self, **config):
-        return WishService(None, lambda: config)
+    def _service(self):
+        return WishService(None, lambda: {})
 
     @pytest.mark.parametrize(
         "pool_text, expected",
@@ -217,16 +221,22 @@ class TestWishLineBrokenBraces:
             ('{"队": "{team}"}', '{"队": "09月28日祈愿试炼"}'),
         ],
     )
-    def test_broken_text_does_not_raise(self, pool_text, expected):
-        svc = self._service(wish_messages_open=[pool_text])
+    def test_broken_text_does_not_raise(self, pool_text, expected, monkeypatch):
+        import astrbot_plugin_faith_ladder.wish_messages as wm
+
+        monkeypatch.setitem(wm.WISH_MESSAGES, "open", [pool_text])
+        svc = self._service()
 
         text = svc._line("open", team="09月28日祈愿试炼", leader="张三", count=1,
                          capacity=3, missing=2)
 
         assert text == expected
 
-    def test_healthy_text_still_renders(self):
-        svc = self._service(wish_messages_open=["【{team}】{count}/{capacity}"])
+    def test_healthy_text_still_renders(self, monkeypatch):
+        import astrbot_plugin_faith_ladder.wish_messages as wm
+
+        monkeypatch.setitem(wm.WISH_MESSAGES, "open", ["【{team}】{count}/{capacity}"])
+        svc = self._service()
 
         text = svc._line("open", team="09月28日祈愿试炼", leader="张三", count=1,
                          capacity=3, missing=2)
@@ -234,12 +244,8 @@ class TestWishLineBrokenBraces:
         assert text == "【09月28日祈愿试炼】1/3"
 
     def test_unknown_kind_returns_empty(self):
-        """池名不认识时 pick_wish_line 返回空串，_line 原样返回空。
-
-        注意：`wish_messages_*` 留空**不是**"没有文案"——schema 默认值是内置池，
-        pick_wish_line 会回落到内置池，所以配空串不会让播报消失。
-        """
-        assert self._service(wish_messages_open=[])._line("open") != ""
+        """池名不认识时 pick_wish_line 返回空串，_line 原样返回空。"""
+        assert self._service()._line("open") != ""
         assert self._service()._line("不存在的池") == ""
 
 
@@ -275,7 +281,7 @@ class _FormatOnConfigTextScanner(ast.NodeVisitor):
         # 1) .format(**something)：字典展开只出现在"文案池 + 变量字典"的写法里
         if any(kw.arg is None for kw in call.keywords):
             return "用了 .format(**...)，改走 render_template"
-        # 2) cfg_get(...) / pick_wish_line(...) / pick_wager_line(...) 的返回值直接 format
+        # 2) cfg_get(...) / pick_wish_line(...) 的返回值直接 format
         for sub in ast.walk(target):
             if isinstance(sub, ast.Call):
                 named = _callee_name(sub.func)

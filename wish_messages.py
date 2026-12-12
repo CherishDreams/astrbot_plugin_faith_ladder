@@ -65,15 +65,9 @@ GENERIC_WISH_MESSAGES = {
 
 
 def pick_wish_line(kind: str, config=None) -> str:
-    """取一句文案。配置池为空视为"没配"，与其它文案池的约定一致。"""
-    from astrbot_plugin_faith_ladder.plugin_config import cfg_get
-
+    """取一句内置文案；3.10.1 起不再支持配置覆盖（config 参数仅为兼容调用方）。"""
     if kind not in WISH_KINDS:
         return ""
-
-    pool = cfg_get(config or {}, f"wish_messages_{kind}") or []
-    if pool:
-        return random.choice(pool)
 
     builtin = WISH_MESSAGES.get(kind) or GENERIC_WISH_MESSAGES.get(kind) or []
     return random.choice(builtin) if builtin else ""

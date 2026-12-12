@@ -27,6 +27,7 @@ except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日
     import logging
     logger = logging.getLogger(__name__)
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import PERMISSION_DENIED, WISH_COOLDOWN_MSG
 from astrbot_plugin_faith_ladder.text_utils import chunk_texts, split_rename_pair
@@ -147,10 +148,7 @@ class WishCommandsMixin:
             logger.error(f"[Wish] 发送失败: {e}")
 
     def _wish_cooldown_seconds(self) -> int:
-        try:
-            return max(0, int(self._cfg("wish_cooldown_seconds")))
-        except (TypeError, ValueError):
-            return 0
+        return constants.WISH_COOLDOWN_SECONDS
 
     async def _wish_actor(self, event: "AstrMessageEvent"):
         """取发起者玩家（强身份）。取不到时直接给出提示文案。"""

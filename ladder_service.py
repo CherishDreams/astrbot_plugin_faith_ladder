@@ -2,11 +2,15 @@
 Ladder service - core business logic for score management.
 """
 
+import json
 import re
 import time
+from dataclasses import dataclass
 from typing import Optional, List, Dict, Any, Tuple, Callable, Awaitable
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.models import Player, VALID_CLASSES, VALID_PATHS, FAITH_TO_PATH
 from astrbot_plugin_faith_ladder.db_manager import DatabaseManager
+from astrbot_plugin_faith_ladder.faith_messages import OATH_TEXTS
 from astrbot_plugin_faith_ladder.message_formatter import (
     format_leaderboard,
     format_pilgrimage_leaderboard,
@@ -16,6 +20,7 @@ from astrbot_plugin_faith_ladder.message_formatter import (
     format_faith_line,
 )
 from astrbot_plugin_faith_ladder.messages import PLAYER_NOT_FOUND
+from astrbot_plugin_faith_ladder.lottery_messages import ITEM_AMBIGUOUS
 from astrbot_plugin_faith_ladder.plugin_config import cfg_get
 from astrbot_plugin_faith_ladder.progress import build_tier_marks
 from astrbot_plugin_faith_ladder.terms import patron_abandoned_oath
@@ -44,12 +49,35 @@ class _QqBindConflict(Exception):
     """
 
 
+class _GiftAbort(Exception):
+    """赠送事务内中止：抛出以触发 transaction() 回滚已扣道具/点数。"""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+
+
+@dataclass
+class GiftSendOutcome:
+    """赠送发起结果；成功时手续费已扣、道具已从发送方扣下并写入 pending。"""
+
+    ok: bool
+    code: str
+    message: str = ""
+    item_name: Optional[str] = None
+    grade: Optional[str] = None
+    quantity: int = 0
+    cost: int = 0
+    balance: Optional[int] = None
+
+
 class LadderService:
     """Core business logic for the faith ladder plugin."""
 
-    # 排行榜缓存兜底 TTL（秒）：未注入配置读取器时使用；实际值由配置项
-    # leaderboard_cache_seconds 决定（默认 120，0 表示不缓存）
-    LEADERBOARD_CACHE_TTL = 120
+    # 排行榜缓存兜底 TTL（秒）；3.10.1 起固定为 120，0 表示不缓存。
+    # 保留 ttl_getter 注入点只为测试能构造 0/超长 TTL 的缓存场景。
+    LEADERBOARD_CACHE_TTL = constants.LEADERBOARD_CACHE_TTL
 
     def __init__(
         self,
@@ -59,9 +87,8 @@ class LadderService:
     ):
         """装配业务逻辑层：持有 DB 管理器与排行榜缓存。
 
-        ttl_getter：返回当前榜单缓存秒数（0 = 不缓存）。
-        config_getter：返回当前配置（沉浸文案的开关与自定义文案池）。
-        两者都由插件侧注入，便于 WebUI 改完立即生效。
+        ttl_getter：测试用缓存 TTL 注入点；不注入时用固定 120 秒。
+        config_getter：返回当前配置；目前只用于 `inventory_capacity`（仍可在 WebUI 配）。
         """
         self.db = db_manager
         self._ttl_getter = ttl_getter
@@ -71,12 +98,11 @@ class LadderService:
         self._pilgrimage_cache = {}
 
     def _tier_marks(self, players) -> dict:
-        """给一组玩家算位阶徽记（阈值与符号都来自配置，纯符号、无中文阶名）。"""
-        cfg = self._config()
+        """给一组玩家算位阶徽记（阈值与符号固定为代码常量，纯符号、无中文阶名）。"""
         return build_tier_marks(
             players,
-            thresholds=cfg_get(cfg, "tier_thresholds"),
-            marks=cfg_get(cfg, "tier_marks"),
+            thresholds=constants.TIER_THRESHOLDS,
+            marks=constants.TIER_MARKS,
         )
 
     def _config(self) -> dict:
@@ -393,19 +419,14 @@ class LadderService:
         if not player.faith:
             return False, f"{player_name}尚无信仰，无誓可弃。"
 
-        # 弃誓文案按「具体信仰」取值：_conf_schema.json 里的 oath_text_* 是 16 个具体信仰
-        # （oath_text_诞育 … oath_text_命运），而 player.faith 存的是 6 命途，
-        # 之前直接拼 oath_text_{命途} 导致 16 个配置键全部取不到、永远用兜底文案。
-        # 没有具体信仰时（名片里只有命途）才回退到命途键，最后再兜底。
+        # 弃誓文案按「具体信仰」取（3.10.1 起固定为代码常量）。
+        # player.faith 存的是 6 命途，没有具体信仰时（名片里只有命途）
+        # 直接回退到内置兜底文案。
         current_faith = player.faith
         specific_faith = player.specific_faith
-        oath_text = None
-        if specific_faith:
-            oath_text = cfg_get(config, f"oath_text_{specific_faith}")
-        if not oath_text:
-            oath_text = cfg_get(config, f"oath_text_{current_faith}")
-        if not oath_text:
-            oath_text = patron_abandoned_oath(player_name, specific_faith or current_faith)
+        oath_text = OATH_TEXTS.get(specific_faith or "") or patron_abandoned_oath(
+            player_name, specific_faith or current_faith
+        )
         oath_text = render_template(oath_text, {"name": player_name})
 
         # Validate new faith if provided
@@ -571,11 +592,13 @@ class LadderService:
             【玩家：XXX 表现评分：A+】
             【登神之路+16】
             【觐见之梯+2】
+            【信仰点+100】
             【获得道具：共生噬刃（C级）】
             【获得道具：生命药水】
 
         返回 (解析结果列表, 错误信息)。
-        每个结果项: {"name": str, "ladder_delta": int, "pilgrimage_delta": int, "items": [str, ...]}
+        每个结果项: {"name": str, "ladder_delta": int, "pilgrimage_delta": int,
+                     "faith_delta": int, "items": [str, ...]}
         """
         results = []
         # 按 "玩家：" 或 "玩家:" 分割，每段对应一个玩家的区块
@@ -619,6 +642,14 @@ class LadderService:
             else:
                 pilgrimage_delta = 0
 
+            # 提取信仰点（【信仰点+100】；符号必填，避免“当前信仰点：1128”被当增量）
+            faith_match = re.search(r'信仰点[:：]?\s*([-+＋－])\s*(\d+)', part)
+            if faith_match:
+                sign = -1 if to_halfwidth(faith_match.group(1)) == '-' else 1
+                faith_delta = sign * int(faith_match.group(2))
+            else:
+                faith_delta = 0
+
             # 提取道具（【获得道具：名称】，空格分隔多个道具，数量写作 *N 或 ×N）
             # 捕获限制在单行且遇 【 即止：否则一个缺 】 的畸形块会吞掉后续
             # 「【登神之路+16】」并把「【登神之路+16」当成道具名
@@ -644,11 +675,12 @@ class LadderService:
                         # 展开 qty 次，让下游 Counter 正确统计
                         items.extend([name_part] * qty)
 
-            if ladder_delta != 0 or pilgrimage_delta != 0 or items:
+            if ladder_delta != 0 or pilgrimage_delta != 0 or faith_delta != 0 or items:
                 results.append({
                     "name": name,
                     "ladder_delta": ladder_delta,
                     "pilgrimage_delta": pilgrimage_delta,
+                    "faith_delta": faith_delta,
                     "items": items,
                 })
 
@@ -678,6 +710,7 @@ class LadderService:
                     name = entry["name"]
                     ladder_delta = entry["ladder_delta"]
                     pilgrimage_delta = entry["pilgrimage_delta"]
+                    faith_delta = int(entry.get("faith_delta", 0) or 0)
                     items = entry.get("items", [])
 
                     # Check if player exists
@@ -687,16 +720,53 @@ class LadderService:
                         continue
 
                     # Update scores (without individual commit — deferred to end of batch)
-                    updated = await self.db.update_scores(
-                        group_id, player.player_id,
-                        ladder_delta, pilgrimage_delta,
-                        operator_id, "批量录入",
-                        commit=False
-                    )
+                    if ladder_delta != 0 or pilgrimage_delta != 0:
+                        updated = await self.db.update_scores(
+                            group_id, player.player_id,
+                            ladder_delta, pilgrimage_delta,
+                            operator_id, "批量录入",
+                            commit=False
+                        )
+                    else:
+                        updated = player
+                    if not updated:
+                        skipped.append(name)
+                        continue
+
+                    # 信仰点：负数余额不足时不扣，但该条仍算已结算并写明细
+                    faith_applied = 0
+                    faith_note = ""
+                    if faith_delta:
+                        if abs(faith_delta) > constants.FAITH_POINTS_MAX_ADMIN_DELTA:
+                            faith_note = (
+                                f"信仰点单次最多 {constants.FAITH_POINTS_MAX_ADMIN_DELTA}，未处理"
+                            )
+                        else:
+                            status, faith_balance = await self.db.update_faith_points(
+                                group_id, player.player_id, faith_delta,
+                                operator_id, "批量录入",
+                                commit=False, require_sufficient=(faith_delta < 0),
+                            )
+                            if status == "ok":
+                                faith_applied = faith_delta
+                            elif status == "insufficient":
+                                faith_note = (
+                                    f"信仰点不足（余额 {faith_balance}，需扣 {-faith_delta}），未扣"
+                                )
+                            elif status == "limit":
+                                faith_note = (
+                                    f"信仰点余额将达上限（{constants.FAITH_POINTS_MAX_BALANCE}），未加"
+                                )
+                            elif status == "not_found":
+                                skipped.append(name)
+                                continue
+                            else:
+                                faith_note = "信仰点变更失败"
 
                     # Add items (count occurrences of each (base_name, grade) pair)
                     item_details = []
                     item_rejected = []
+                    capacity = self.inventory_capacity()
                     if items:
                         from collections import Counter
                         # 解析每个道具的基础名和等级，按 (base_name, grade) 分组计数
@@ -705,7 +775,6 @@ class LadderService:
                             base_name, grade = parse_item_full_name(raw)
                             parsed_items.append((base_name, grade))
                         item_counts = Counter(parsed_items)
-                        capacity = self.inventory_capacity()
                         for (base_name, grade), qty in item_counts.items():
                             added = await self.db.add_item_capped(
                                 group_id, player.player_id, base_name, qty,
@@ -719,13 +788,18 @@ class LadderService:
                                 )
 
                     # 全是被拒道具时也要留一行：否则玩家看不到"为什么没收到"
-                    if updated or item_details or item_rejected:
+                    if updated or item_details or item_rejected or faith_applied or faith_note:
                         success_count += 1
                         parts = []
                         if ladder_delta != 0 or pilgrimage_delta != 0:
                             ladder_str = f"+{ladder_delta}" if ladder_delta >= 0 else str(ladder_delta)
                             pilgrimage_str = f"+{pilgrimage_delta}" if pilgrimage_delta >= 0 else str(pilgrimage_delta)
                             parts.append(f"登神之路{ladder_str}, 觐见之梯{pilgrimage_str}")
+                        if faith_applied:
+                            faith_str = f"+{faith_applied}" if faith_applied >= 0 else str(faith_applied)
+                            parts.append(f"信仰点{faith_str}")
+                        if faith_note:
+                            parts.append(faith_note)
                         if item_details:
                             parts.append(f"道具: {', '.join(item_details)}")
                         if item_rejected:
@@ -1000,15 +1074,134 @@ class LadderService:
         no_grade = next((i for i in found_items if i["grade"] is None), None)
         return no_grade or (found_items[-1] if found_items else None)
 
+    async def send_gift(
+        self, group_id: str, sender_id: str, sender_name: str,
+        receiver_id: str, receiver_name: str,
+        raw_item_name: str, quantity: int,
+    ) -> GiftSendOutcome:
+        """发起赠送：扣道具 + 扣手续费 + 写 pending 在同一事务里完成。
+
+        手续费按**实际扣下的等级** × 数量计；无等级/非标准等级拒绝。
+        成功后才写入 pending；任何失败整体回滚，不留下已扣道具或已扣点数。
+        成功后手续费不退——拒绝、超时、接收方接受时容量不足都不退。
+        """
+        if quantity <= 0:
+            return GiftSendOutcome(False, "bad_quantity", "数量必须为正整数")
+        if str(sender_id) == str(receiver_id):
+            return GiftSendOutcome(False, "same_player", "不能赠送给自己。")
+
+        base_name, input_grade = parse_item_full_name(raw_item_name)
+        try:
+            async with self.db.transaction_savepoint():
+                receiver = await self.db.get_player(group_id, receiver_id)
+                if not receiver:
+                    return GiftSendOutcome(
+                        False, "not_found",
+                        PLAYER_NOT_FOUND.format(name=receiver_name),
+                    )
+
+                if await self.db.get_pending_gift(group_id, receiver_id):
+                    return GiftSendOutcome(
+                        False, "pending_exists",
+                        f"{receiver_name} 有未处理的赠送，请先接受或拒绝后再发起新的赠送。",
+                    )
+
+                # 同名多等级又没写等级：不让 _pick_item_row 静默选一行（尤其是
+                # 无等级行），否则扣下的等级和玩家以为的不是同一件。
+                candidates = [
+                    i for i in await self.db.get_player_items(group_id, sender_id)
+                    if i["item_name"] == base_name
+                ]
+                if input_grade is None and len({i["grade"] for i in candidates}) > 1:
+                    return GiftSendOutcome(False, "ambiguous", ITEM_AMBIGUOUS)
+
+                success, msg, base_name, grade = await self.deduct_item(
+                    group_id, sender_id, sender_name, raw_item_name, quantity,
+                    commit=False,
+                )
+                if not success:
+                    return GiftSendOutcome(False, "item_not_found", msg)
+
+                # 接收方放不下就当场中止；道具因事务回滚自动回到发送方。
+                # 与旧实现一致：查询本身出错时按“放得下”放行，权威判定在
+                # 接收方的 receive_item(capped=True)。
+                try:
+                    has_room = await self.inventory_has_room(
+                        group_id, receiver_id, base_name, grade
+                    )
+                    if not has_room:
+                        used = len(await self.db.get_player_items(group_id, receiver_id))
+                except Exception as e:
+                    logger.warning(f"[Gift] 容量预检失败，按可放入处理: {e}")
+                    has_room, used = True, 0
+                if not has_room:
+                    raise _GiftAbort(
+                        "receiver_full",
+                        f"{receiver_name} 的储物空间已满"
+                        f"（{used}/{self.inventory_capacity()} 种），道具已退回。",
+                    )
+
+                unit_cost = constants.GIFT_POINT_COSTS.get(grade)
+                if unit_cost is None:
+                    raise _GiftAbort(
+                        "ungraded",
+                        f"{base_name} 没有有效等级，不能赠送；请先由诸神定级。",
+                    )
+                cost = unit_cost * quantity
+                status, balance = await self.db.update_faith_points(
+                    group_id, sender_id, -cost,
+                    operator_id=sender_id, reason="赠送道具手续费",
+                    commit=False, require_sufficient=True,
+                )
+                if status == "not_found":
+                    raise _GiftAbort(
+                        "not_found",
+                        PLAYER_NOT_FOUND.format(name=sender_name),
+                    )
+                if status != "ok":
+                    raise _GiftAbort(
+                        "insufficient_points",
+                        f"信仰点不足：赠送手续费需要 {cost}，当前 {balance or 0}。",
+                    )
+
+                items_json = json.dumps({
+                    "item_name": base_name,
+                    "grade": grade,
+                    "quantity": quantity,
+                    "point_cost": cost,
+                }, ensure_ascii=False)
+                if not await self.db.save_pending_gift(
+                    group_id, str(receiver_id), str(sender_id), sender_name,
+                    receiver_name, items_json, commit=False,
+                ):
+                    # 并发下另一笔赠送抢先落库：连同已经扣掉的点数和道具一起回滚。
+                    raise _GiftAbort(
+                        "pending_exists",
+                        f"{receiver_name} 有未处理的赠送，道具与信仰点已退回。",
+                    )
+
+                return GiftSendOutcome(
+                    True, "ok",
+                    f"已扣除 {sender_name} 信仰点 {cost}（余额 {balance}），"
+                    f"等待 {receiver_name} 接受。",
+                    item_name=base_name, grade=grade, quantity=quantity,
+                    cost=cost, balance=int(balance or 0),
+                )
+        except _GiftAbort as e:
+            return GiftSendOutcome(False, e.code, e.message)
+
     async def deduct_item(
         self, group_id: str, player_id: str, player_name: str,
-        raw_item_name: str, quantity: int
+        raw_item_name: str, quantity: int, commit: bool = True,
     ) -> Tuple[bool, str, Optional[str], Optional[str]]:
         """扣除道具。返回 (success, msg, base_name, grade)。
         输入 raw_item_name 可含等级，如 '共生噬刃（C级）'。
         未指定等级时优先扣"无等级"那一行（见 _pick_item_row），
         不会去动同名的更高等级道具。
-        数量必须为正：负数量在 SQL 里会变成「增加」，等于凭空造道具。"""
+        数量必须为正：负数量在 SQL 里会变成「增加」，等于凭空造道具。
+
+        commit=False 供赠送事务使用：调用方负责整体提交/回滚。
+        """
         if quantity <= 0:
             return False, "数量必须为正整数", None, None
         base_name, input_grade = parse_item_full_name(raw_item_name)
@@ -1024,7 +1217,8 @@ class LadderService:
                                          grade=match["grade"], require_sufficient=True):
             # 预读与扣减之间被并发扣走：按失败返回，调用方会提示或退还
             return False, f"扣除失败：{base_name} 数量不足（可能刚被其他操作扣走），请重试", base_name, match["grade"]
-        await self.db.commit()
+        if commit:
+            await self.db.commit()
         return True, f"已扣除 {format_item_display(base_name, match['grade'], quantity)}", base_name, match["grade"]
 
     async def receive_item(

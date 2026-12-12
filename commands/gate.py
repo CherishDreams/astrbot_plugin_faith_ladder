@@ -42,6 +42,7 @@ ACTION_FEATURE: Dict[str, str] = {
     "scoreboard": "feature_scoreboard_enabled",
     "qq_admin": "feature_qq_admin_enabled",
     "wish": "feature_wish_enabled",
+    "lottery": "feature_lottery_enabled",
 }
 
 # 可被「状态」阻断的动作 → 中文标签（用于「添加状态 … 阻断=祷词,赠送」与卡片展示）

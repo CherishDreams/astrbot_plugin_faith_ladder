@@ -9,6 +9,7 @@ from typing import Optional, Callable, Awaitable
 
 from astrbot.api import logger
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.plugin_config import cfg_get
 
 
@@ -26,7 +27,6 @@ class SchedulerService:
         cleanup_expired_gifts: Optional[Callable[..., Awaitable[int]]] = None,
         notify_gift_timeout: Optional[Callable[[str, str], Awaitable[None]]] = None,
         backup_db: Optional[Callable[[Path], Awaitable[None]]] = None,
-        wager_tick: Optional[Callable[[], Awaitable[None]]] = None,
         wish_tick: Optional[Callable[[], Awaitable[None]]] = None,
     ):
         """注入各类回调与配置读取器；真正的定时任务在 start() 中创建。
@@ -43,12 +43,10 @@ class SchedulerService:
         self._cleanup_expired_gifts = cleanup_expired_gifts
         self._notify_gift_timeout = notify_gift_timeout
         self._backup_db = backup_db
-        self._wager_tick = wager_tick
         self._wish_tick = wish_tick
         self._get_config = get_config
         self._backup_task: Optional[asyncio.Task] = None
         self._gift_cleanup_task: Optional[asyncio.Task] = None
-        self._wager_task: Optional[asyncio.Task] = None
         self._wish_task: Optional[asyncio.Task] = None
         self._running = False
 
@@ -57,8 +55,6 @@ class SchedulerService:
         self._running = True
         self._backup_task = asyncio.create_task(self._backup_loop())
         self._gift_cleanup_task = asyncio.create_task(self._gift_cleanup_loop())
-        if self._wager_tick is not None:
-            self._wager_task = asyncio.create_task(self._wager_loop())
         if self._wish_tick is not None:
             self._wish_task = asyncio.create_task(self._wish_loop())
         logger.info("SchedulerService: tasks started")
@@ -66,7 +62,7 @@ class SchedulerService:
     async def stop(self):
         """Stop all scheduler tasks gracefully."""
         self._running = False
-        for task in (self._backup_task, self._gift_cleanup_task, self._wager_task, self._wish_task):
+        for task in (self._backup_task, self._gift_cleanup_task, self._wish_task):
             if task:
                 task.cancel()
                 try:
@@ -103,7 +99,7 @@ class SchedulerService:
 
                 # Purge old score history
                 if self._purge_score_history:
-                    retention_days = cfg_get(config, "score_history_retention_days")
+                    retention_days = constants.SCORE_HISTORY_RETENTION_DAYS
                     try:
                         deleted = await self._purge_score_history(retention_days)
                         if deleted > 0:
@@ -132,7 +128,7 @@ class SchedulerService:
 
                 # Purge finished wish teams (history retention)
                 if self._purge_old_wish_teams:
-                    retention = cfg_get(config, "wish_history_retention_days")
+                    retention = constants.WISH_HISTORY_RETENTION_DAYS
                     try:
                         deleted = await self._purge_old_wish_teams(retention)
                         if deleted > 0:
@@ -153,22 +149,6 @@ class SchedulerService:
             except Exception as e:
                 logger.error(f"SchedulerService backup error: {e}")
                 await asyncio.sleep(600)
-
-    async def _wager_loop(self):
-        """每 5 秒看一眼赌局：到点的开奖、到间隔的开局。
-
-        只在内存里比较时间戳，几乎不耗资源；真正的开局/开奖判断在插件侧
-        （`WagerMixin._wager_tick`），调度器只负责"按时叫醒它"。
-        """
-        while self._running:
-            try:
-                if self._wager_tick:
-                    await self._wager_tick()
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                logger.error(f"Wager tick error: {e}")
-            await asyncio.sleep(5)
 
     async def _wish_loop(self):
         """每 30 秒看一眼祈愿试炼：缺人提醒、超时解散。
@@ -232,8 +212,8 @@ class SchedulerService:
         备份内容交给 backup_db 回调（DB 层用 VACUUM INTO 出一致性快照），
         这里只负责命名、记录日志与按保留天数清理旧文件。
         """
-        # 保留天数下限为 1：配置成 0 会让截止时间落在"现在"，把刚生成的备份也删掉
-        retention_days = max(1, int(cfg_get(config, "backup_retention_days") or 1))
+        # 保留天数固定 7 天；下限仍按 1 处理，避免误删刚生成的备份
+        retention_days = max(1, constants.BACKUP_RETENTION_DAYS)
         if not self._backup_db:
             # 没注入备份回调说明装配有问题：不算"今天备份过了"，但也无可重试
             logger.warning("SchedulerService: 未注入 backup_db 回调，跳过备份")

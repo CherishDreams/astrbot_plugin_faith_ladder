@@ -1,0 +1,455 @@
+"""道具抽奖/列表/分解/发扣点指令层测试。"""
+
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import pytest_asyncio
+
+from astrbot_plugin_faith_ladder import constants
+from astrbot_plugin_faith_ladder import lottery_service as lottery_service_module
+from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
+from astrbot_plugin_faith_ladder.commands.gate import GateMixin
+from astrbot_plugin_faith_ladder.commands.lottery import LotteryCommandsMixin
+from astrbot_plugin_faith_ladder.cooldown import CooldownManager
+from astrbot_plugin_faith_ladder.db_manager import DatabaseManager
+from astrbot_plugin_faith_ladder.lottery_service import LotteryService
+from astrbot_plugin_faith_ladder.models import VALID_FAITHS
+from astrbot_plugin_faith_ladder.text_utils import extract_args
+
+
+def _pool_dict(complete=True):
+    data = {}
+    n = 0
+    for index, faith in enumerate(VALID_FAITHS):
+        if not complete and index == 0:
+            data[faith] = {"C": [], "B": [], "A": []}
+            continue
+        groups = {}
+        for grade, count in (("C", 2), ("B", 2), ("A", 1)):
+            names = []
+            for _ in range(count):
+                n += 1
+                names.append(f"{faith}{grade}{n}")
+            groups[grade] = names
+        data[faith] = groups
+    return data
+
+
+class _FakeRandom:
+    def __init__(self, roll=0.5):
+        self.roll = roll
+
+    def random(self):
+        return self.roll
+
+    def choice(self, seq):
+        return seq[0]
+
+
+class _Event:
+    def __init__(self, text, group="g1", sender="100", message_id="m1"):
+        self.message_str = text
+        self._sender = sender
+        self.message_obj = SimpleNamespace(group_id=group, message_id=message_id)
+        self.results = []
+        self.stopped = False
+        self.at_user_id = None
+
+    def get_sender_id(self):
+        return self._sender
+
+    def get_self_id(self):
+        return "bot"
+
+    def plain_result(self, text):
+        self.results.append(text)
+        return text
+
+    def stop_event(self):
+        self.stopped = True
+
+
+class _Host(ConfigMixin, GateMixin, LotteryCommandsMixin):
+    def __init__(self, db, service, player=None, config=None):
+        self.db_manager = db
+        self.lottery_service = service
+        self.player = player
+        self.config = config or {}
+        self.cooldown_manager = CooldownManager()
+        self.forward_ok = True
+        self.forwarded = []
+        self.is_god = True
+
+    def _get_group_id(self, event):
+        return event.message_obj.group_id
+
+    def _get_args(self, event, cmd_name):
+        return extract_args(event.message_str, cmd_name)
+
+    async def _resolve_self_player(self, event):
+        return self.player
+
+    async def _check_perm(self, event):
+        return self.is_god
+
+    async def _get_at_user_id(self, event):
+        return event.at_user_id
+
+    async def _resolve_player_by_at(self, group_id, at_id, event):
+        return await self.db_manager.get_player_by_qq(group_id, at_id), None
+
+    async def _send_forward_text(self, event, group_id, nickname, text):
+        self.forwarded.append((str(group_id), nickname, text))
+        if not self.forward_ok:
+            return False
+        event.stop_event()
+        return True
+
+
+async def _collect(agen):
+    return [item async for item in agen]
+
+
+@pytest_asyncio.fixture
+async def ctx(db_manager, tmp_path, monkeypatch):
+    path = tmp_path / "lottery_pool.json"
+    path.write_text(json.dumps(_pool_dict(), ensure_ascii=False), encoding="utf-8")
+    svc = LotteryService(db_manager, capacity_getter=lambda: 50, pool_path=path)
+    await db_manager.upsert_player("g1", "u1", "Alice")
+    await db_manager.upsert_player("g1", "u2", "Bob")
+    await db_manager.set_player_qq("g1", "u2", "222")
+    await db_manager.update_faith_points("g1", "u1", 10000, "test", "seed")
+    player = await db_manager.get_player("g1", "u1")
+    host = _Host(db_manager, svc, player)
+    monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.5))
+    return db_manager, svc, host, player, path
+
+
+@pytest.mark.asyncio
+class TestDrawCommands:
+    async def test_single_and_ten(self, ctx):
+        db, svc, host, player, _ = ctx
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖")))
+        assert replies and "单抽" in replies[0]
+        assert (await db.get_player("g1", "u1")).faith_points == 10000 - constants.LOTTERY_SINGLE_COST
+
+        host.cooldown_manager.clear_all()
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖 十连", message_id="m2")))
+        assert replies and "十连" in replies[0]
+
+    async def test_unbound(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.player = None
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖")))
+        assert replies and "绑定 QQ" in replies[0]
+
+    async def test_feature_off_silent(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.config = {"feature_lottery_enabled": False}
+        event = _Event("道具抽奖")
+        replies = await _collect(host._lottery_draw_impl(event))
+        assert replies == []
+        assert event.stopped is True
+
+    async def test_cooldown_claim_blocks_second(self, ctx):
+        db, svc, host, player, _ = ctx
+        first = await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        assert first
+        second_event = _Event("道具抽奖", message_id="m2")
+        second = await _collect(host._lottery_draw_impl(second_event))
+        assert second and "冷却中" in second[0]
+        assert second_event.stopped is True
+        third_event = _Event("道具抽奖", message_id="m3")
+        assert await _collect(host._lottery_draw_impl(third_event)) == []
+        assert third_event.stopped is True
+        balance = (await db.get_player("g1", "u1")).faith_points
+        assert balance == 10000 - constants.LOTTERY_SINGLE_COST
+
+    async def test_failed_draw_clears_cooldown(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.update_faith_points("g1", "u1", -9900, "test", "drain")
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        assert replies and "不足" in replies[0]
+        assert host.cooldown_manager.check_cooldown("100:lottery_draw", 60) is True
+
+    async def test_replay_same_message(self, ctx):
+        db, svc, host, player, _ = ctx
+        first = await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        assert first
+        second = await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        assert second and "未重复扣点" in second[0]
+        assert (await db.get_player("g1", "u1")).faith_points == 10000 - constants.LOTTERY_SINGLE_COST
+
+    async def test_record(self, ctx):
+        db, svc, host, player, _ = ctx
+        await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖 记录", message_id="m2")))
+        assert replies and "最近一次抽奖" in replies[0]
+
+    async def test_missing_message_id_still_draws(self, ctx):
+        db, svc, host, player, _ = ctx
+        event = _Event("道具抽奖")
+        event.message_obj = SimpleNamespace(group_id="g1")
+        replies = await _collect(host._lottery_draw_impl(event))
+        assert replies and "单抽" in replies[0]
+
+    async def test_exception_generic_and_clears(self, ctx, monkeypatch):
+        db, svc, host, player, _ = ctx
+
+        async def boom(*args, **kwargs):
+            raise RuntimeError("db")
+
+        monkeypatch.setattr(svc, "draw", boom)
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖")))
+        assert replies and "已回滚" in replies[0]
+        assert host.cooldown_manager.check_cooldown("100:lottery_draw", 60) is True
+
+    async def test_crossing_broadcasts_and_next_draw_uses_new_rate(
+        self, ctx, monkeypatch
+    ):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 9_900)
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
+
+        first = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖", message_id="m1"))
+        )
+        assert len(first) == 2, "个人回执 + 群播报"
+        assert "全群累计投入达到 10000 点" in first[0]
+        assert first[1].startswith("【全群抽奖概率提升】")
+        assert await db.get_lottery_group_invested("g1") == 10_060
+
+        # 本次 0.045 在旧档是 B；清冷却后下一抽在新档是 A。
+        host.cooldown_manager.clear_all()
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
+        second = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖", message_id="m2"))
+        )
+        assert len(second) == 1, "未跨档不再播报"
+        assert "诞育A" in second[0] or "（A级）" in second[0]
+        assert await db.get_lottery_group_invested("g1") == 10_220
+        assert "全群累计投入达到 20000 点" not in second[0]
+
+    async def test_crossing_at_cap_broadcasts_once(self, ctx, monkeypatch):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 39_900)
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.075))
+
+        first = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖", message_id="m1"))
+        )
+        assert len(first) == 2
+        assert "达到 40000 点" in first[0]
+        assert "已封顶" in first[0]
+        assert "A 级基础概率提升至 8%" in first[0]
+        assert "C 级降至 56%" in first[0]
+        assert await db.get_lottery_group_invested("g1") == 40_060
+
+    async def test_crossing_replay_does_not_rebroadcast(self, ctx, monkeypatch):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 9_900)
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
+
+        first = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖", message_id="same"))
+        )
+        assert len(first) == 2
+        host.cooldown_manager.clear_all()
+        replay = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖", message_id="same"))
+        )
+        assert len(replay) == 1
+        assert "未重复扣点" in replay[0]
+        assert await db.get_lottery_group_invested("g1") == 10_060
+
+
+@pytest.mark.asyncio
+class TestListCommands:
+    async def test_complete_list_forward_and_group_cooldown(self, ctx):
+        db, svc, host, player, _ = ctx
+        event = _Event("抽奖列表", group="g1")
+        replies = await _collect(host._lottery_list_impl(event))
+        assert replies == []
+        assert event.stopped is True
+        assert host.forwarded and "A级" in host.forwarded[0][2]
+
+        second = _Event("抽奖列表", group="g1", sender="101")
+        replies2 = await _collect(host._lottery_list_impl(second))
+        assert replies2 and "冷却中" in replies2[0]
+        assert second.stopped is True
+        third = _Event("抽奖列表", group="g1", sender="102")
+        assert await _collect(host._lottery_list_impl(third)) == []
+        assert third.stopped is True
+        assert len(host.forwarded) == 1
+
+        other = _Event("抽奖列表", group="g2")
+        await _collect(host._lottery_list_impl(other))
+        assert len(host.forwarded) == 2
+
+    async def test_incomplete_does_not_consume_hour(self, ctx, tmp_path):
+        db, svc, host, player, _ = ctx
+        path = tmp_path / "incomplete.json"
+        path.write_text(json.dumps(_pool_dict(complete=False), ensure_ascii=False), encoding="utf-8")
+        host.lottery_service = LotteryService(db, capacity_getter=lambda: 50, pool_path=path)
+        first = _Event("抽奖列表", group="g1")
+        await _collect(host._lottery_list_impl(first))
+        assert host.forwarded
+        second = _Event("抽奖列表", group="g1", sender="101")
+        await _collect(host._lottery_list_impl(second))
+        assert len(host.forwarded) == 2, "未完成不应占用 1 小时冷却"
+
+    async def test_forward_fallback_chunks(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.forward_ok = False
+        replies = await _collect(host._lottery_list_impl(_Event("抽奖列表")))
+        assert replies
+        assert any("A级" in r for r in replies)
+
+    async def test_feature_off_keeps_admin_list(self, ctx):
+        """关闭抽奖隐藏玩家指令，但诸神列表仍可用。"""
+        db, svc, host, player, _ = ctx
+        host.config = {"feature_lottery_enabled": False}
+        event = _Event("抽奖列表")
+        replies = await _collect(host._lottery_list_impl(event))
+        assert replies == []
+        assert event.stopped is True
+        assert host.forwarded
+
+    async def test_feature_off_non_god_silent(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.is_god = False
+        host.config = {"feature_lottery_enabled": False}
+        event = _Event("抽奖列表")
+        replies = await _collect(host._lottery_list_impl(event))
+        assert replies == []
+        assert event.stopped is True
+        assert host.forwarded == []
+
+    async def test_non_god_denied_without_consuming_cooldown(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.is_god = False
+        event = _Event("抽奖列表")
+        replies = await _collect(host._lottery_list_impl(event))
+        assert replies and "唯诸神" in replies[0]
+        assert host.forwarded == []
+        assert host.cooldown_manager.check_cooldown("g1:lottery_list", 3600) is True
+
+    async def test_list_shows_current_rates(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 12_500)
+        await _collect(host._lottery_list_impl(_Event("抽奖列表")))
+        text = host.forwarded[0][2]
+        assert "全群累计投入：12500 点（下一档 20000）" in text
+        assert "当前基础概率：A 5% · B 35% · C 59% · 空 1%" in text
+
+    async def test_list_shows_capped_rates(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 40_000)
+        await _collect(host._lottery_list_impl(_Event("抽奖列表")))
+        text = host.forwarded[0][2]
+        assert "全群累计投入：40000 点（已封顶）" in text
+        assert "当前基础概率：A 8% · B 35% · C 56% · 空 1%" in text
+
+
+@pytest.mark.asyncio
+class TestDecomposeAndPointsCommands:
+    async def test_decompose_index_and_name(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 2, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+        replies = await _collect(host._lottery_decompose_impl(_Event("道具分解 1")))
+        assert replies and "已分解" in replies[0]
+        replies2 = await _collect(host._lottery_decompose_impl(
+            _Event("道具分解 铁剑（C级）", message_id="m2")
+        ))
+        assert replies2 and "已分解" in replies2[0]
+        assert (await db.get_player("g1", "u1")).faith_points == before + 100
+
+    async def test_grant_and_take_by_name(self, ctx):
+        db, svc, host, player, _ = ctx
+        replies = await _collect(host._grant_faith_points_impl(_Event("赐予信仰点 Bob 1000")))
+        assert replies and "已赐予" in replies[0]
+        assert (await db.get_player_by_name("g1", "Bob")).faith_points == 1000
+        replies2 = await _collect(host._take_faith_points_impl(_Event("扣除信仰点 Bob 400", message_id="m2")))
+        assert replies2 and "已扣除" in replies2[0]
+        assert (await db.get_player_by_name("g1", "Bob")).faith_points == 600
+
+    async def test_grant_by_at(self, ctx):
+        db, svc, host, player, _ = ctx
+        event = _Event("赐予信仰点 1000")
+        event.at_user_id = "222"
+        replies = await _collect(host._grant_faith_points_impl(event))
+        assert replies and "已赐予" in replies[0]
+        assert (await db.get_player_by_name("g1", "Bob")).faith_points == 1000
+
+    async def test_take_insufficient(self, ctx):
+        db, svc, host, player, _ = ctx
+        replies = await _collect(host._take_faith_points_impl(_Event("扣除信仰点 Bob 100")))
+        assert replies and "不足" in replies[0]
+        assert (await db.get_player_by_name("g1", "Bob")).faith_points == 0
+
+
+@pytest.mark.asyncio
+class TestResetRateCommand:
+    async def test_requires_confirmation(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 12_500)
+        replies = await _collect(host._reset_lottery_rate_impl(_Event("重置抽奖概率")))
+        assert replies and "确认请发送：重置抽奖概率 确认" in replies[0]
+        assert await db.get_lottery_group_invested("g1") == 12_500
+
+    async def test_confirm_clears_group_keeps_player_state(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 12_500)
+        await db.set_lottery_pity("g1", "u1", 5)
+        before_points = (await db.get_player("g1", "u1")).faith_points
+        replies = await _collect(
+            host._reset_lottery_rate_impl(_Event("重置抽奖概率 确认"))
+        )
+        assert replies and "原 12500 点" in replies[0]
+        assert "当前基础概率：A 4% · B 35% · C 60% · 空 1%" in replies[0]
+        assert await db.get_lottery_group_invested("g1") == 0
+        player_after = await db.get_player("g1", "u1")
+        assert player_after.lottery_pity == 5
+        assert player_after.faith_points == before_points
+
+    async def test_non_god_denied(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.is_god = False
+        await db.add_lottery_group_invested("g1", 12_500)
+        replies = await _collect(
+            host._reset_lottery_rate_impl(_Event("重置抽奖概率 确认"))
+        )
+        assert replies and "唯诸神" in replies[0]
+        assert await db.get_lottery_group_invested("g1") == 12_500
+
+    async def test_feature_off_admin_can_reset(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.config = {"feature_lottery_enabled": False}
+        await db.add_lottery_group_invested("g1", 12_500)
+        replies = await _collect(
+            host._reset_lottery_rate_impl(_Event("重置抽奖概率 确认"))
+        )
+        assert replies and "原 12500 点" in replies[0]
+        assert await db.get_lottery_group_invested("g1") == 0
+
+    async def test_reset_is_group_isolated(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 12_500)
+        await db.add_lottery_group_invested("g2", 22_500)
+        await _collect(host._reset_lottery_rate_impl(_Event("重置抽奖概率 确认")))
+        assert await db.get_lottery_group_invested("g1") == 0
+        assert await db.get_lottery_group_invested("g2") == 22_500
+
+    async def test_empty_group_is_rejected(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_lottery_group_invested("g1", 12_500)
+        replies = await _collect(
+            host._reset_lottery_rate_impl(
+                _Event("重置抽奖概率 确认", group="")
+            )
+        )
+        assert replies and "仅支持群聊" in replies[0]
+        assert await db.get_lottery_group_invested("g1") == 12_500

@@ -101,6 +101,7 @@ class TestFormatPlayerCard:
         assert "信仰：未设定" in result
         assert "登神之路: 0" in result
         assert "觐见之梯:  0" in result
+        assert "信仰点: 0" in result
         assert "未上榜" in result
 
     def test_full_card(self):
@@ -159,21 +160,18 @@ class TestFormatHelp:
         assert "战士" in result
         assert "牧师" in result
 
-    def test_help_with_custom_commands(self):
-        """Test help with custom command names."""
-        config = {
-            "cmd_ladder": "rank",
-            "cmd_query": "info",
-            "cmd_set_class": "job",
-            "cmd_add_score": "score",
-            "cmd_admin": "manage",
-            "cmd_whitelist": "wl",
-            "cmd_help": "h",
-        }
-        result = format_help(config)
-        assert "rank" in result
-        assert "info" in result
-        assert "job" in result
+    def test_help_uses_command_constants(self):
+        """3.10.1 起指令名是代码常量，不再接受配置覆盖。"""
+        from astrbot_plugin_faith_ladder.messages import CMD_NAMES
+
+        result = format_help({})
+        for key in (
+            "ladder", "query", "set_class", "add_score", "admin", "whitelist", "help",
+            "lottery_draw", "lottery_list", "lottery_decompose",
+            "lottery_reset_rate",
+            "grant_faith_points", "deduct_faith_points",
+        ):
+            assert CMD_NAMES[key] in result
 
     def test_help_shows_all_classes(self):
         """Test that help lists all valid classes."""
@@ -218,18 +216,7 @@ class TestFormatScoreResult:
 
 
 class TestFormatHelpOathCommands:
-    """帮助里的立誓/弃誓指令名必须来自配置。
-
-    此前这两行写死「立誓」「弃誓」，而 schema 里明明有 cmd_take_oath / cmd_abandon_oath——
-    群主改了指令名后，帮助文案与实际可用的指令对不上。
-    """
-
-    def test_uses_configured_names(self):
-        text = format_help({"cmd_take_oath": "oath", "cmd_abandon_oath": "break"})
-        assert "oath <玩家名>" in text
-        assert "break <玩家名>" in text
-        assert "立誓 <玩家名>" not in text
-        assert "弃誓 <玩家名>" not in text
+    """帮助里的立誓/弃誓指令名固定为代码常量。"""
 
     def test_defaults_when_config_missing(self):
         text = format_help({})
@@ -238,16 +225,7 @@ class TestFormatHelpOathCommands:
 
 
 class TestFormatHelpInitScores:
-    """帮助里的"初始之位"必须来自配置。
-
-    此前硬编码 "登神之路 1000 · 觐见之梯 100"，群主改过初始分后，
-    帮助文案与实际重置结果不一致。
-    """
-
-    def test_uses_configured_init_scores(self):
-        text = format_help({"init_ladder_score": 777, "init_pilgrimage_score": 88})
-        assert "登神之路 777" in text
-        assert "觐见之梯 88" in text
+    """帮助里的"初始之位"固定为代码常量。"""
 
     def test_defaults_when_config_missing(self):
         text = format_help({})

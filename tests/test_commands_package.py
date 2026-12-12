@@ -44,8 +44,9 @@ def test_mixin_methods_are_private():
     """mixin 方法一律以下划线开头，避免与 main.py 的同名方法静默覆盖。"""
     from astrbot_plugin_faith_ladder.commands.query import QueryCommandsMixin
     from astrbot_plugin_faith_ladder.commands.shared import SharedSendMixin
+    from astrbot_plugin_faith_ladder.commands.lottery import LotteryCommandsMixin
 
-    for mixin in (QueryCommandsMixin, SharedSendMixin):
+    for mixin in (QueryCommandsMixin, SharedSendMixin, LotteryCommandsMixin):
         public = [
             name for name, _ in inspect.getmembers(mixin, inspect.isfunction)
             if not name.startswith("_")

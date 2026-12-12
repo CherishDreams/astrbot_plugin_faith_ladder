@@ -154,11 +154,9 @@ class TestHelpHidesDisabledFeatures:
         "[排行榜]": "feature_scoreboard_enabled",
         "[赠送道具]": "feature_gift_enabled",
         "[祈愿试炼]": "feature_wish_enabled",
-        "[沉浸感]": "wager_enabled",
         "[群管]": "feature_qq_admin_enabled",
     }
 
-    # wager_enabled 默认关闭，所以「沉浸感」段默认就不该出现（与其余几块不同）
     DEFAULT_ON_SECTIONS = {
         "[排行榜]", "[赠送道具]", "[祈愿试炼]", "[群管]",
     }
@@ -169,15 +167,15 @@ class TestHelpHidesDisabledFeatures:
         return format_help(dict(config))
 
     def test_default_sections_match_schema_defaults(self):
-        """默认开的那几块都要在；默认关的「沉浸感」不出现。"""
+        """默认开的那几块都要在。"""
         text = self._help()
         for section in self.DEFAULT_ON_SECTIONS:
             assert section in text, f"默认应展示 {section}（对应开关默认开）"
-        assert "[沉浸感]" not in text, "wager_enabled 默认关，赌局一行不该列出"
+        assert "[沉浸感]" not in text, "赌局已移除，帮助里不该再有这一段"
 
     def test_section_order_is_stable(self):
-        """打开全部开关后，段落顺序应与改造前一致。"""
-        text = self._help(wager_enabled=True)
+        """段落顺序应与改造前一致。"""
+        text = self._help()
         positions = [text.index(section) for section in self.SECTION_FEATURES]
         assert positions == sorted(positions), "段落顺序不应该被过滤逻辑打乱"
 
@@ -186,13 +184,9 @@ class TestHelpHidesDisabledFeatures:
         text = self._help(**{feature_key: False})
         assert section not in text, f"{feature_key} 关掉后不该再展示 {section}"
 
-    def test_wager_section_appears_when_enabled(self):
-        """赌局默认关闭，打开后帮助里才出现这一段。"""
-        assert "[沉浸感]" in self._help(wager_enabled=True)
-
     def test_other_sections_survive_single_toggle(self):
         """只关一块时，其余各段照旧出现（避免过滤逻辑误伤）。"""
-        text = self._help(feature_gift_enabled=False, wager_enabled=True)
+        text = self._help(feature_gift_enabled=False)
         for section in self.SECTION_FEATURES:
             if section == "[赠送道具]":
                 continue
@@ -206,6 +200,17 @@ class TestHelpHidesDisabledFeatures:
         for line in ("赐予道具", "收回道具", "清除储物空间"):
             assert line in text, f"{line} 是诸神指令，不受 feature_inventory_enabled 影响"
 
+    def test_lottery_section_keeps_admin_lines(self):
+        """关闭抽奖只隐藏玩家行；诸神列表/重置/发点入口必须留着。"""
+        text = self._help(feature_lottery_enabled=False)
+        assert "[道具抽奖]" in text
+        assert "道具抽奖 -" not in text
+        assert "道具分解" not in text
+        assert "抽奖列表" in text
+        assert "重置抽奖概率" in text
+        assert "赐予信仰点" in text
+        assert "扣除信仰点" in text
+
     def test_header_and_footer_are_always_present(self):
         text = self._help(
             feature_scoreboard_enabled=False,
@@ -214,7 +219,6 @@ class TestHelpHidesDisabledFeatures:
             feature_prayer_enabled=False,
             feature_qq_admin_enabled=False,
             feature_wish_enabled=False,
-            wager_enabled=False,
         )
         assert "诸   神  愚   戏" in text
         assert "初始之位" in text

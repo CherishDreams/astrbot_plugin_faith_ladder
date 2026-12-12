@@ -622,15 +622,17 @@ class TestTick:
 
         assert await svc.tick() == []
 
-    async def test_tick_can_be_disabled(self, ctx):
+    async def test_tick_can_be_disabled(self, ctx, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
         db, svc, config, _ = ctx
         await svc.create(GROUP, _pid("甲"), "甲", capacity=3)
         team = await _team(db)
         await _backdate(db, team["team_id"])
         await _backdate(db, team["team_id"], "created_at")
 
-        config["wish_reminder_minutes"] = 0
-        config["wish_disband_minutes"] = 0
+        monkeypatch.setattr(constants, "WISH_REMINDER_MINUTES", 0)
+        monkeypatch.setattr(constants, "WISH_DISBAND_MINUTES", 0)
 
         assert await svc.tick() == []
         assert (await db.get_wish_team(team["team_id"]))["status"] == WISH_RECRUITING
@@ -775,9 +777,11 @@ class TestBroadcastThrottle:
         fourth = await svc.create(GROUP, _pid("甲"), "甲", capacity=3)
         assert len(fourth.broadcasts) == 1, "过了窗口仍不播报"
 
-    async def test_throttle_can_be_disabled(self, ctx):
+    async def test_throttle_can_be_disabled(self, ctx, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
         _, svc, config, _ = ctx
-        config["wish_broadcast_throttle_seconds"] = 0
+        monkeypatch.setattr(constants, "WISH_BROADCAST_THROTTLE_SECONDS", 0)
 
         await svc.create(GROUP, _pid("甲"), "甲", capacity=3)
         await svc.leave(GROUP, _pid("甲"))

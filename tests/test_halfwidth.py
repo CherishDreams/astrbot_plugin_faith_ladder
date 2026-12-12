@@ -139,6 +139,14 @@ class TestBatchEntryFullwidthSign:
         assert results[0]["ladder_delta"] == 16
         assert results[0]["pilgrimage_delta"] == -2
 
+    def test_faith_points_fullwidth(self, service):
+        results, err = service.parse_batch_scores(
+            "【玩家：张三】\n【信仰点＋100】\n【玩家：李四】\n【信仰点－20】"
+        )
+        assert err is None
+        assert results[0]["faith_delta"] == 100
+        assert results[1]["faith_delta"] == -20
+
 
 # ── 端到端：指令参数里的全角符号 ─────────────────────────────────────────────
 

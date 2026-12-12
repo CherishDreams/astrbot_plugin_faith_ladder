@@ -21,7 +21,7 @@ def wrap_message_chain(components: Iterable):
 
     踩过的坑：`context.send_message(umo, [Plain(...)])` 在 AstrBot v4 上会抛
     `'list' object has no attribute 'chain'`（框架内部要访问 `.chain`），消息被
-    静默丢弃——赌局的开奖播报与赠送超时通知都栽在这里。v4 要用
+    静默丢弃——赠送超时通知与祈愿播报都栽在这里。v4 要用
     `MessageChain(chain=[...])`；旧版本直接收 list，所以导入失败时原样返回。
     """
     items: List = list(components)

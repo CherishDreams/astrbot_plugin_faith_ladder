@@ -195,8 +195,12 @@ class TestLadderCommandThresholdWiring:
     async def test_default_threshold_is_1100(self):
         assert await self._run({}) == [("g1", 10, 1100)]
 
-    async def test_threshold_and_limit_come_from_config(self):
-        calls = await self._run({"leaderboard_min_ladder_score": 0, "ladder_display_limit": 5})
+    async def test_threshold_and_limit_come_from_constants(self, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
+        monkeypatch.setattr(constants, "LEADERBOARD_MIN_LADDER_SCORE", 0)
+        monkeypatch.setattr(constants, "LEADERBOARD_DISPLAY_LIMIT", 5)
+        calls = await self._run({})
         assert calls == [("g1", 5, 0)]
 
 
@@ -208,9 +212,9 @@ class TestLeaderboardCacheTtl:
     """
 
     async def test_default_ttl_is_120(self):
-        from astrbot_plugin_faith_ladder.plugin_config import schema_default
+        from astrbot_plugin_faith_ladder.ladder_service import LadderService
 
-        assert schema_default("leaderboard_cache_seconds") == 120
+        assert LadderService.LEADERBOARD_CACHE_TTL == 120
 
     async def test_cache_hit_avoids_second_query(self, db_manager):
         calls = {"n": 0}

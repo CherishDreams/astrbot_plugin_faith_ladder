@@ -213,26 +213,12 @@ class TestFormatPrayerTrigger:
         assert "欺诈" in msg
         assert "本次结果暂时不会影响实际分数" in msg
 
-    def test_custom_config_messages(self):
+    def test_builtin_positive_pool_used(self):
         from astrbot_plugin_faith_ladder.message_formatter import format_prayer_trigger
-        config = {
-            "prayer_trigger_messages_positive": ["{god}开心，{delta}"],
-        }
-        msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 1, config)
+        msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 1, {})
         assert "你的恩主看到了你的祈祷" in msg
-        assert "欺诈开心，1" in msg
+        assert "觐见+1" in msg
         assert "本次结果暂时不会影响实际分数" in msg
-
-    def test_faith_specific_config_override(self):
-        """信仰专属配置键优先于通用配置。"""
-        from astrbot_plugin_faith_ladder.message_formatter import format_prayer_trigger
-        config = {
-            "prayer_trigger_messages_positive": ["通用：{god}开心，{delta}"],
-            "prayer_trigger_messages_positive_欺诈": ["欺诈专属：{god}低语，{delta}"],
-        }
-        msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 1, config)
-        assert "欺诈专属" in msg
-        assert "欺诈低语" in msg
 
     def test_empty_config_uses_default(self):
         from astrbot_plugin_faith_ladder.message_formatter import format_prayer_trigger
@@ -322,52 +308,50 @@ class TestPrayerTriggerEdgeCases:
         assert delta == -2
 
 
-class TestPrayerScoreRangeConfig:
-    """祷词分值区间来自配置：匹配与不匹配（渎神）各一对，默认保持 -2~+2 / -2~0。"""
+class TestPrayerScoreRangeConstants:
+    """祷词分值区间固定为代码常量：命中 -2~+2、渎神 -2~0。"""
 
-    def _range(self, config, matched):
-        from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
+    def _range(self, matched):
         from astrbot_plugin_faith_ladder.commands.prayer import PrayerCommandsMixin
 
-        class _Host(ConfigMixin):
+        class _Host:
             pass
 
-        host = _Host()
-        host.config = config
-        return PrayerCommandsMixin._resolve_prayer_delta_range(host, matched)
+        return PrayerCommandsMixin._resolve_prayer_delta_range(_Host(), matched)
 
     def test_defaults_unchanged(self):
-        assert self._range({}, True) == (-2, 2)
-        assert self._range({}, False) == (-2, 0)
+        assert self._range(True) == (-2, 2)
+        assert self._range(False) == (-2, 0)
 
-    def test_configured_ranges(self):
-        assert self._range({"prayer_score_min": 1, "prayer_score_max": 5}, True) == (1, 5)
-        assert self._range(
-            {"prayer_blasphemy_score_min": -5, "prayer_blasphemy_score_max": -3}, False
-        ) == (-5, -3)
+    def test_constants_are_used(self, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
 
-    def test_matched_and_blasphemy_are_independent(self):
-        """配置匹配区间不得影响渎神区间（两边各有自己的键）。"""
-        config = {"prayer_score_min": 3, "prayer_score_max": 3}
-        assert self._range(config, True) == (3, 3)
-        assert self._range(config, False) == (-2, 0)
+        monkeypatch.setattr(constants, "PRAYER_SCORE_MIN", 1)
+        monkeypatch.setattr(constants, "PRAYER_SCORE_MAX", 5)
+        assert self._range(True) == (1, 5)
 
-    def test_reversed_bounds_are_swapped(self):
+    def test_matched_and_blasphemy_are_independent(self, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
+
+        monkeypatch.setattr(constants, "PRAYER_SCORE_MIN", 3)
+        monkeypatch.setattr(constants, "PRAYER_SCORE_MAX", 3)
+        assert self._range(True) == (3, 3)
+        assert self._range(False) == (-2, 0)
+
+    def test_reversed_bounds_are_swapped(self, monkeypatch):
         """上下限写反时按可用区间处理，而不是让 randint 抛错。"""
-        assert self._range({"prayer_score_min": 5, "prayer_score_max": 1}, True) == (1, 5)
+        from astrbot_plugin_faith_ladder import constants
 
-    def test_bad_value_falls_back_for_that_side_only(self):
-        assert self._range({"prayer_score_min": "abc", "prayer_score_max": 7}, True) == (-2, 7)
-        assert self._range({"prayer_score_min": None, "prayer_score_max": 7}, True) == (-2, 7)
+        monkeypatch.setattr(constants, "PRAYER_SCORE_MIN", 5)
+        monkeypatch.setattr(constants, "PRAYER_SCORE_MAX", 1)
+        assert self._range(True) == (1, 5)
 
-    def test_string_numbers_are_accepted(self):
-        """WebUI 有时把数字存成字符串。"""
-        assert self._range({"prayer_score_max": "4"}, True) == (-2, 4)
+    def test_positive_only_range_is_possible(self, monkeypatch):
+        from astrbot_plugin_faith_ladder import constants
 
-    def test_positive_only_range_is_possible(self):
-        """可以把渎神区间配成不掉分（例如 0~0），也可以配成全为正分。"""
-        assert self._range({"prayer_blasphemy_score_min": 0, "prayer_blasphemy_score_max": 0}, False) == (0, 0)
-        assert self._range({"prayer_score_min": 1, "prayer_score_max": 3}, True) == (1, 3)
+        monkeypatch.setattr(constants, "PRAYER_BLASPHEMY_SCORE_MIN", 0)
+        monkeypatch.setattr(constants, "PRAYER_BLASPHEMY_SCORE_MAX", 0)
+        assert self._range(False) == (0, 0)
 
 
 def test_prayer_trigger_uses_configured_range():
