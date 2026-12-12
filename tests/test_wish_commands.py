@@ -361,6 +361,21 @@ class TestPlayerCommands:
         assert second.results == [], "同一个冷却窗口内第二次起静默"
         assert second.stopped is True
 
+    async def test_lobby_and_create_share_the_120s_tier(self, ctx):
+        """大厅与组队也走 120s；各自独立键，但同一动作只提示一次。"""
+        host, _, _, _ = ctx
+        host.cooldown_manager.allowed = False
+
+        lobby = _Event("祈愿")
+        await _collect(host._wish_impl(lobby))
+        assert "冷却中" in lobby.results[0]
+        assert "555:wish:lobby" in host.cooldown_manager.noticed
+
+        create = _Event("祈愿组队")
+        await _collect(host._wish_create_impl(create))
+        assert "冷却中" in create.results[0]
+        assert "555:wish:create" in host.cooldown_manager.noticed
+
 
 class TestAdminCommand:
     async def test_requires_god_permission(self, ctx):

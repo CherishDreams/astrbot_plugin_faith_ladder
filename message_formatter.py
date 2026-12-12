@@ -7,7 +7,7 @@ from typing import List, Optional
 from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.models import Player, VALID_CLASSES, VALID_PATHS
 from astrbot_plugin_faith_ladder.messages import CMD_NAMES
-from astrbot_plugin_faith_ladder.plugin_config import cfg_get
+from astrbot_plugin_faith_ladder.plugin_config import cfg_get, player_cooldown_seconds
 from astrbot_plugin_faith_ladder.terms import (
     CHOSEN_ONE_MARK,
     GODS_ROSTER,
@@ -155,15 +155,16 @@ def format_player_card(
     return "\n".join(lines)
 
 
-def format_help(config: dict) -> str:
+def format_help(config: dict, *, is_god: bool = True) -> str:
     """Format the help message.
 
+    两档视角：普通玩家只看玩家指令；诸神/群管看完整帮助（含超管段）。
     段落按功能开关裁剪：被管理员关掉的那块不再出现在帮助里（关掉的功能
     还列着一堆用不了的指令，玩家只会照着试一遍再被静默忽略）。
-    段落 → 开关的对应关系写在 `_help_sections` 里，与 `commands/gate.py`
+    段落 → 开关的对应关系写在 `sections` 里，与 `commands/gate.py`
     的 `ACTION_FEATURE` 保持同一套 feature 键。
     """
-    # 指令名与固定数值都是代码常量；只剩查询冷却仍由配置控制
+    # 指令名与固定数值都是代码常量；600 档冷却仍由配置控制
     cmd_sb = CMD_NAMES["ladder"]
     cmd_pilgrimage = CMD_NAMES["pilgrimage"]
     cmd_query = CMD_NAMES["query"]
@@ -188,106 +189,140 @@ def format_help(config: dict) -> str:
     init_pilgrimage = constants.INIT_PILGRIMAGE_SCORE
 
     ladder_cd = constants.LADDER_COOLDOWN_SECONDS
-    query_cd = cfg_get(config, "query_cooldown_seconds")
+    player_cd = player_cooldown_seconds(config)
+    interaction_cd = constants.INTERACTION_COOLDOWN_SECONDS
 
     classes_str = "/".join(VALID_CLASSES)
     faiths_str = "/".join(VALID_PATHS)
 
-    # 「查询储物空间」是玩家指令（受 feature_inventory_enabled 管辖），
-    # 赐予/收回/清除是诸神指令（闸门传 None、不受开关影响），所以只裁剪前者
-    inventory_query_line = (
-        f"查询储物空间 - 查看自己的道具（自动识别，需先绑定QQ；冷却 {query_cd}s）\n"
-        f"查询储物空间 <玩家名> [玩家名2 ...] - 查看指定玩家道具（诸神批量）\n"
-        if cfg_get(config, "feature_inventory_enabled")
-        else ""
+    # 窥探棋局：玩家一行；诸神额外两行
+    query_section = (
+        f"[窥探棋局]\n"
+        f"{cmd_query} - 窥探自己在棋局中的位置（冷却 {player_cd}s）\n"
     )
-
-    lottery_player_lines = (
-        f"{cmd_lottery} - 单抽（{constants.LOTTERY_SINGLE_COST} 信仰点；冷却 {constants.LOTTERY_COOLDOWN_SECONDS}s）\n"
-        f"{cmd_lottery} 十连 - 十连抽（{constants.LOTTERY_TEN_COST} 信仰点）\n"
-        f"{cmd_lottery} 记录 - 查看最近一次抽奖结果（不消耗）\n"
-        f"{cmd_lottery_decompose} <编号|道具名> [数量] - 分解为信仰点（A{constants.DECOMPOSE_VALUES['A']}/B{constants.DECOMPOSE_VALUES['B']}/C{constants.DECOMPOSE_VALUES['C']}）\n"
-        if cfg_get(config, "feature_lottery_enabled")
-        else ""
-    )
-    # 抽奖列表/重置概率是诸神管理工具，不受 feature_lottery_enabled 裁剪。
-    lottery_admin_lines = (
-        f"{cmd_lottery_list} - 按 A→C 查看道具库与本群累计/基础概率"
-        f"（诸神；同群冷却 {constants.LOTTERY_LIST_COOLDOWN_SECONDS}s）\n"
-        f"{cmd_lottery_reset} 确认 - 重置本群抽奖累计投入（诸神）\n"
-    )
-
-    sections: List[tuple] = [
-        (None, (
-            f"[窥探棋局]\n"
-            f"{cmd_query} - 窥探自己在棋局中的位置（冷却 {query_cd}s）\n"
+    if is_god:
+        query_section += (
             f"{cmd_query} <玩家名> - 窥探指定玩家（诸神专用，不受冷却限制）\n"
             f"{cmd_query} @用户 - 窥探 @ 的用户（诸神专用，从名片识别，不受冷却限制）\n"
-        )),
-        ("feature_scoreboard_enabled", (
-            f"[排行榜] (诸神权限)\n"
-            f"{cmd_sb} - 登神之路 · 凡人的阶梯（冷却 {ladder_cd}s）\n"
-            f"{cmd_pilgrimage} - 觐见之梯 · 神明的凝视（冷却 {ladder_cd}s）\n"
-        )),
-        (None, (
+        )
+
+    # 玩家管理：诸神看完整段；玩家只看自助注册 + 职业/命途参考
+    if is_god:
+        player_admin_section = (
             f"[玩家管理] (诸神权限)\n"
             f"{cmd_register} @用户 [姓名] [命途] [职业] [分] [分] - 录入新信徒（@可自动提取名片信息）\n"
             f"{cmd_register} <姓名> <命途> <职业> [分] [分] - 或手动指定全部参数\n"
             f"  名片支持具体职业（如 酋长/织命师），系统自动识别对应命途和普通职业\n"
-            f"{cmd_register_faith} - 凭自己的群名片自助录入（等同于诸神「{cmd_register} @你」，分数取初始值）\n"
+            f"{cmd_register_faith} - 凭自己的群名片自助录入（冷却 {player_cd}s）\n"
             f"{cmd_class} <玩家名> <职业> - 更改玩家职业\n"
             f"{cmd_take_oath} <玩家名> <命途> - 为玩家选择信仰\n"
             f"  职业: {classes_str} | 命途: {faiths_str}\n"
-        )),
+        )
+    else:
+        player_admin_section = (
+            f"[玩家]\n"
+            f"{cmd_register_faith} - 凭自己的群名片自助录入（分数取初始值；冷却 {player_cd}s）\n"
+            f"  职业: {classes_str} | 命途: {faiths_str}\n"
+        )
+
+    # 「查询储物空间」是玩家指令（受 feature_inventory_enabled 管辖），
+    # 赐予/收回/清除是诸神指令（闸门传 None、不受开关影响），所以只裁剪玩家行。
+    inventory_lines = ""
+    if cfg_get(config, "feature_inventory_enabled"):
+        inventory_lines += (
+            f"查询储物空间 - 查看自己的道具（自动识别，需先绑定QQ；冷却 {player_cd}s）\n"
+        )
+        if is_god:
+            inventory_lines += (
+                f"查询储物空间 <玩家名> [玩家名2 ...] - 查看指定玩家道具（诸神批量）\n"
+            )
+    if is_god:
+        inventory_lines += (
+            f"赐予道具 <玩家名> <道具> <数量> ... - 赐予道具（空格分隔多个）(诸神)\n"
+            f"收回道具 <玩家名> <道具> <数量> ... - 收回道具（不指定数量则全部收回）(诸神)\n"
+            f"清除储物空间 <玩家名> [道具名|全部] - 清除储物空间（清空需加「全部」）(诸神)\n"
+        )
+    inventory_section = f"[储物空间]\n{inventory_lines}" if inventory_lines else ""
+
+    # 抽奖/分解：玩家行受 feature_lottery_enabled 控制；诸神管理行不受开关影响
+    lottery_lines = ""
+    if cfg_get(config, "feature_lottery_enabled"):
+        lottery_lines += (
+            f"{cmd_lottery} - 单抽（{constants.LOTTERY_SINGLE_COST} 信仰点；冷却 {interaction_cd}s）\n"
+            f"{cmd_lottery} 十连 - 十连抽（{constants.LOTTERY_TEN_COST} 信仰点）\n"
+            f"{cmd_lottery} 记录 - 查看最近一次抽奖结果（独立冷却 {player_cd}s）\n"
+            f"{cmd_lottery_decompose} <编号|道具名> [数量] [，<编号|道具名> [数量] ...] - 分解为信仰点"
+            f"（A{constants.DECOMPOSE_VALUES['A']}/B{constants.DECOMPOSE_VALUES['B']}/C{constants.DECOMPOSE_VALUES['C']}；"
+            f"冷却 {interaction_cd}s；多个用逗号分隔）\n"
+        )
+    if is_god:
+        lottery_lines += (
+            f"{cmd_lottery_list} - 按 A→C 查看道具库与本群累计/基础概率"
+            f"（诸神；同群冷却 {constants.LOTTERY_LIST_COOLDOWN_SECONDS}s）\n"
+            f"{cmd_lottery_reset} 确认 - 重置本群抽奖累计投入（诸神）\n"
+            f"{cmd_grant_faith} <玩家名|@用户> <数量> - 赐予信仰点（单次最多 100 万）(诸神)\n"
+            f"{cmd_take_faith} <玩家名|@用户> <数量> - 扣除信仰点（余额不足拒绝）(诸神)\n"
+        )
+    lottery_section = (
+        f"[道具抽奖]（玩家需先绑定QQ；奖池文件在数据目录 lottery_pool.json）\n"
+        f"{lottery_lines}"
+        if lottery_lines
+        else ""
+    )
+
+    gift_note = "所有人；诸神可指定接收玩家" if is_god else "需先绑定QQ"
+    gift_section = (
+        f"[赠送道具]（需先绑定QQ）\n"
+        f"赠送道具 <接收方名> <道具*数量> - 赠送（发送方 QQ 鉴权；手续费 C10/B20/A30/S40/SS50/SSS60 每件，不退还；冷却 {interaction_cd}s）\n"
+        f"接受道具 - 接受赠送（{gift_note}）\n"
+        f"拒绝道具 - 拒绝赠送（{gift_note}）\n"
+    )
+
+    wish_section = (
+        f"[祈愿试炼]（组队/加入/退出/我的/随机需先绑定QQ；需在本群开启 wish_groups；各指令独立冷却 {interaction_cd}s）\n"
+        f"祈愿 - 本群招募中的队伍与当天的名额\n"
+        f"祈愿组队 [人数] - 开一支队伍并自动入座（默认 {constants.WISH_DEFAULT_CAPACITY} 人，最多 {constants.WISH_MAX_CAPACITY} 人；队名由系统生成）\n"
+        f"祈愿加入 [队名] - 加入队伍（省略队名则进最缺人的一支）\n"
+        f"祈愿退出 - 退出自己的队伍（队长退出即解散）\n"
+        f"祈愿我的 - 查看我的队伍与成员\n"
+        f"祈愿随机 - 把自己补进最缺人的一支队伍\n"
+        f"  满员自动发车：全员获得以队名命名的状态，持续 {constants.WISH_STATUS_DAYS} 天\n"
+        f"  名额按队名里的日期算（发起日 +{constants.WISH_STATUS_DAYS} 天），一周的名额表见配置 wish_weekly_limits\n"
+    )
+    if is_god:
+        wish_section += (
+            f"{cmd_wish_admin} 列表/已解散/名单/换人/解散/重命名/移出/补位/延期/清空 (诸神)\n"
+        )
+
+    sections: List[tuple] = [
+        (None, query_section, False),
+        ("feature_scoreboard_enabled", (
+            f"[排行榜] (诸神权限)\n"
+            f"{cmd_sb} - 登神之路 · 凡人的阶梯（冷却 {ladder_cd}s）\n"
+            f"{cmd_pilgrimage} - 觐见之梯 · 神明的凝视（冷却 {ladder_cd}s）\n"
+        ), True),
+        (None, player_admin_section, False),
         (None, (
             f"[积分管理] (诸神权限)\n"
             f"{cmd_add} <玩家名> <登神之路分变化> <觐见梯变化>\n"
             f"{cmd_batch} - 粘贴结算文本批量录入积分和道具\n"
             f"{cmd_abandon_oath} <玩家名> [新命途] - 标记背誓者\n"
-        )),
-        (None, (
-            f"[储物空间]\n"
-            f"{inventory_query_line}"
-            f"赐予道具 <玩家名> <道具> <数量> ... - 赐予道具（空格分隔多个）(诸神)\n"
-            f"收回道具 <玩家名> <道具> <数量> ... - 收回道具（不指定数量则全部收回）(诸神)\n"
-            f"清除储物空间 <玩家名> [道具名|全部] - 清除储物空间（清空需加「全部」）(诸神)\n"
-        )),
-        (None, (
-            f"[道具抽奖]（玩家需先绑定QQ；奖池文件在数据目录 lottery_pool.json）\n"
-            f"{lottery_player_lines}"
-            f"{lottery_admin_lines}"
-            f"{cmd_grant_faith} <玩家名|@用户> <数量> - 赐予信仰点（单次最多 100 万）(诸神)\n"
-            f"{cmd_take_faith} <玩家名|@用户> <数量> - 扣除信仰点（余额不足拒绝）(诸神)\n"
-        )),
-        ("feature_gift_enabled", (
-            f"[赠送道具]（需先绑定QQ）\n"
-            f"赠送道具 <接收方名> <道具*数量> - 赠送（发送方 QQ 鉴权；手续费 C10/B20/A30/S40/SS50/SSS60 每件，不退还）\n"
-            f"接受道具 - 接受赠送（所有人；诸神可指定接收玩家）\n"
-            f"拒绝道具 - 拒绝赠送（所有人；诸神可指定接收玩家）\n"
-        )),
+        ), True),
+        (None, inventory_section, False),
+        (None, lottery_section, False),
+        ("feature_gift_enabled", gift_section, False),
         (None, (
             f"[身份绑定]\n"
             f"绑定QQ @用户 - 为玩家绑定 QQ（诸神；防名片冒充）\n"
-        )),
+        ), True),
         (None, (
             f"[状态] (诸神权限)\n"
             f"添加状态 <玩家名> <状态名> <天数> [阻断=祷词,赠送] - 添加状态（可禁止该玩家使用指定功能）\n"
             f"移除状态 <玩家名> <状态名> - 移除指定状态\n"
             f"清除状态 <玩家名> - 清除所有状态\n"
             f"重命名状态 <玩家名> <旧状态名> <新状态名> - 改名（目标名已存在则合并，到期取更晚的）\n"
-        )),
-        ("feature_wish_enabled", (
-            f"[祈愿试炼]（需先绑定QQ；需在本群开启 wish_groups）\n"
-            f"祈愿 - 本群招募中的队伍与当天的名额\n"
-            f"祈愿组队 [人数] - 开一支队伍并自动入座（默认 {constants.WISH_DEFAULT_CAPACITY} 人，最多 {constants.WISH_MAX_CAPACITY} 人；队名由系统生成）\n"
-            f"祈愿加入 [队名] - 加入队伍（省略队名则进最缺人的一支）\n"
-            f"祈愿退出 - 退出自己的队伍（队长退出即解散）\n"
-            f"祈愿我的 - 查看我的队伍与成员\n"
-            f"祈愿随机 - 把自己补进最缺人的一支队伍\n"
-            f"  满员自动发车：全员获得以队名命名的状态，持续 {constants.WISH_STATUS_DAYS} 天\n"
-            f"  名额按队名里的日期算（发起日 +{constants.WISH_STATUS_DAYS} 天），一周的名额表见配置 wish_weekly_limits\n"
-            f"{cmd_wish_admin} 列表/已解散/名单/换人/解散/重命名/移出/补位/延期/清空 (诸神)\n"
-        )),
+        ), True),
+        ("feature_wish_enabled", wish_section, False),
         ("feature_qq_admin_enabled", (
             f"[群管] (诸神权限)\n"
             f"禁言 <秒数> @用户 - 禁言（默认60秒）\n"
@@ -298,21 +333,23 @@ def format_help(config: dict) -> str:
             f"全员禁 / 全员解 - 全员禁言开关\n"
             f"设置精华 / 移除精华 - 精华消息管理（引用消息）\n"
             f"  保护: 群主和管理员不可被禁言/踢出\n"
-        )),
+        ), True),
         (None, (
             f"[管理] (管理员权限)\n"
             f"{cmd_wl} add/remove/list/setfaith\n"
             f"{cmd_wl} 待审/通过/全部通过 [确认]/拒绝 — 审核入群申请（超过 5 人需加「确认」）\n"
             f"同步白名单 [清理] — 同步群成员到待审名单，再用「{cmd_wl} 全部通过」授权（加「清理」才移除已不在群者）\n"
             f"{cmd_admin} 重置/删除/改名/清空/清除弃誓\n"
-        )),
+        ), True),
     ]
 
     # 段内可能因开关变成空串（如储物空间只剩诸神的三行时仍有内容），
-    # 整段为空就直接不留（连空行一起省掉）
+    # 整段为空就直接不留（连空行一起省掉）；god_only 段只给诸神/群管看。
     body = "\n".join(
-        text for feature_key, text in sections
-        if text and (feature_key is None or cfg_get(config, feature_key))
+        text for feature_key, text, god_only in sections
+        if text
+        and (is_god or not god_only)
+        and (feature_key is None or cfg_get(config, feature_key))
     )
 
     return (
@@ -325,7 +362,7 @@ def format_help(config: dict) -> str:
         f"\n"
         f"初始之位：登神之路 {init_ladder} · 觐见之梯 {init_pilgrimage}\n"
         f"愿神明不要愚弄你。\n"
-        f"{cmd_help} - 显示本帮助"
+        f"{cmd_help} - 显示本帮助（冷却 {player_cd}s）"
     )
 
 

@@ -490,6 +490,38 @@ class LotteryService:
 
     # ── 分解 ──
 
+    @staticmethod
+    def _resolve_decompose_target(
+        items: List[dict], index: Optional[int], raw_name: Optional[str]
+    ) -> Tuple[Optional[dict], Optional["LotteryOutcome"]]:
+        """从库存快照解析单个分解目标；返回 `(target, error)`。"""
+        target: Optional[dict] = None
+        if index is not None:
+            if 1 <= index <= len(items):
+                target = items[index - 1]
+        elif raw_name:
+            base_name, input_grade = parse_item_full_name(raw_name)
+            candidates = [i for i in items if i["item_name"] == base_name]
+            if input_grade is not None:
+                target = next((i for i in candidates if i["grade"] == input_grade), None)
+            else:
+                no_grade = next((i for i in candidates if i["grade"] is None), None)
+                if no_grade:
+                    target = no_grade
+                elif len(candidates) == 1:
+                    target = candidates[0]
+                elif len(candidates) > 1:
+                    return None, LotteryOutcome(
+                        False, "ambiguous", messages.ITEM_AMBIGUOUS
+                    )
+
+        if not target:
+            return None, LotteryOutcome(
+                False, "not_found",
+                messages.NOT_FOUND_ITEM.format(name=raw_name or str(index or "")),
+            )
+        return target, None
+
     async def decompose(
         self, group_id: str, player_id: str, player_name: str,
         index: Optional[int] = None, raw_name: Optional[str] = None,
@@ -515,29 +547,11 @@ class LotteryService:
                 return LotteryOutcome(False, "not_found", messages.NOT_FOUND_PLAYER.format(name=player_name))
 
             items = await self.db.get_player_items(group_id, player_id)
-            target: Optional[dict] = None
-            if index is not None:
-                if 1 <= index <= len(items):
-                    target = items[index - 1]
-            elif raw_name:
-                base_name, input_grade = parse_item_full_name(raw_name)
-                candidates = [i for i in items if i["item_name"] == base_name]
-                if input_grade is not None:
-                    target = next((i for i in candidates if i["grade"] == input_grade), None)
-                else:
-                    no_grade = next((i for i in candidates if i["grade"] is None), None)
-                    if no_grade:
-                        target = no_grade
-                    elif len(candidates) == 1:
-                        target = candidates[0]
-                    elif len(candidates) > 1:
-                        return LotteryOutcome(False, "ambiguous", messages.ITEM_AMBIGUOUS)
-
-            if not target:
-                return LotteryOutcome(
-                    False, "not_found",
-                    messages.NOT_FOUND_ITEM.format(name=raw_name or str(index or "")),
-                )
+            target, resolve_error = self._resolve_decompose_target(
+                items, index, raw_name
+            )
+            if resolve_error:
+                return resolve_error
             if quantity > int(target["quantity"]):
                 return LotteryOutcome(False, "bad_quantity", messages.BAD_QUANTITY)
 
@@ -586,6 +600,145 @@ class LotteryService:
             )
             return LotteryOutcome(
                 True, "ok", reply, balance=int(balance or 0), points=points,
+            )
+
+    async def decompose_many(
+        self, group_id: str, player_id: str, player_name: str,
+        specs: List[Tuple[Optional[int], Optional[str], int]],
+        request_id: Optional[str] = None,
+    ) -> LotteryOutcome:
+        """一次分解多项：同一事务内先全部解析/校验，再统一扣减与返点。
+
+        `specs` 为 `[(index, raw_name, quantity), ...]`。任一项不合法或扣减失败
+        都整批回滚，不会出现“前几项已分解、后面失败”。同名同等级的数量先合并，
+        再按合计库存校验；回执按输入顺序、使用逐项累计余额。
+        """
+        if not specs:
+            return LotteryOutcome(False, "bad_quantity", messages.BAD_QUANTITY)
+        if len(specs) > constants.LOTTERY_MAX_DECOMPOSE_ITEMS:
+            return LotteryOutcome(
+                False, "too_many",
+                messages.TOO_MANY_DECOMPOSE_ITEMS.format(
+                    limit=constants.LOTTERY_MAX_DECOMPOSE_ITEMS
+                ),
+            )
+
+        async with self.db.transaction():
+            if request_id:
+                existing = await self.db.get_economy_op(
+                    group_id, player_id, "decompose", request_id
+                )
+                if existing:
+                    return LotteryOutcome(
+                        True, "replay",
+                        messages.format_replay(
+                            existing["reply_text"], existing.get("payload_json")
+                        ),
+                        balance=existing["balance_after"],
+                    )
+
+            player = await self.db.get_player(group_id, player_id)
+            if not player:
+                return LotteryOutcome(
+                    False, "not_found",
+                    messages.NOT_FOUND_PLAYER.format(name=player_name),
+                )
+
+            # 先把所有目标解析出来，后续不再受索引变化影响
+            items = await self.db.get_player_items(group_id, player_id)
+            resolved: List[Tuple[dict, int, int]] = []  # (target, quantity, value)
+            for index, raw_name, quantity in specs:
+                if quantity <= 0 or quantity > constants.LOTTERY_MAX_DECOMPOSE_QUANTITY:
+                    return LotteryOutcome(False, "bad_quantity", messages.BAD_QUANTITY)
+                target, resolve_error = self._resolve_decompose_target(
+                    items, index, raw_name
+                )
+                if resolve_error:
+                    return resolve_error
+                grade = target["grade"]
+                value = constants.DECOMPOSE_VALUES.get(grade) if grade else None
+                if value is None:
+                    return LotteryOutcome(
+                        False, "unsupported_grade",
+                        messages.GRADE_UNSUPPORTED.format(
+                            name=format_item_display(
+                                target["item_name"], grade, target["quantity"]
+                            )
+                        ),
+                    )
+                resolved.append((target, quantity, value))
+
+            # 同名同等级合并：重复写同一件时按合计数量校验库存
+            totals: Dict[Tuple[str, Optional[str]], int] = {}
+            for target, quantity, _ in resolved:
+                key = (target["item_name"], target["grade"])
+                totals[key] = totals.get(key, 0) + quantity
+            for (name, grade), total in totals.items():
+                stock = next(
+                    int(i["quantity"]) for i in items
+                    if i["item_name"] == name and i["grade"] == grade
+                )
+                if total > stock:
+                    return LotteryOutcome(False, "bad_quantity", messages.BAD_QUANTITY)
+
+            total_points = sum(quantity * value for _, quantity, value in resolved)
+            start_balance = int(player.faith_points or 0)
+            if start_balance + total_points > constants.FAITH_POINTS_MAX_BALANCE:
+                return LotteryOutcome(
+                    False, "limit",
+                    messages.POINTS_LIMIT.format(limit=constants.FAITH_POINTS_MAX_BALANCE),
+                )
+
+            # 全部校验通过后才开始写。任一项扣不到必须抛异常整体回滚——
+            # 正常返回 False 会让 transaction() 提交前面已扣的项。
+            for (name, grade), total in totals.items():
+                removed = await self.db.remove_item(
+                    group_id, player_id, name, total,
+                    grade=grade, require_sufficient=True,
+                )
+                if not removed:
+                    raise RuntimeError(
+                        f"分解扣减失败（可能刚被其他操作扣走）: {name}"
+                    )
+
+            status, balance = await self.db.update_faith_points(
+                group_id, player_id, total_points,
+                operator_id=player_id, reason="道具分解", commit=False,
+            )
+            if status != "ok":
+                # 扣减已经执行；必须抛异常让 transaction 回滚
+                raise RuntimeError(f"分解返点失败: {status}")
+
+            final_balance = int(balance or 0)
+            # 从最终余额倒推逐项余额：并发写入时最后一行仍与实际余额一致
+            balances: List[int] = []
+            cursor = final_balance
+            for _, quantity, value in reversed(resolved):
+                balances.append(cursor)
+                cursor -= value * quantity
+            balances.reverse()
+
+            lines: List[str] = []
+            payload_items: List[dict] = []
+            for (target, quantity, value), item_balance in zip(resolved, balances):
+                points = value * quantity
+                lines.append(messages.format_decompose_result(
+                    target["item_name"], target["grade"], quantity,
+                    points, item_balance,
+                ))
+                payload_items.append({
+                    "item_name": target["item_name"], "grade": target["grade"],
+                    "quantity": quantity, "points": points,
+                })
+            reply = "\n".join(lines)
+            payload = json.dumps({"items": payload_items}, ensure_ascii=False)
+            await self.db.save_economy_op(
+                group_id, player_id, player_id, request_id, "decompose",
+                reply, payload_json=payload, balance_after=final_balance, commit=False,
+            )
+            return LotteryOutcome(
+                True, "ok", reply,
+                balance=final_balance, points=total_points,
             )
 
     # ── 发扣点 ──

@@ -331,6 +331,121 @@ class TestDecomposeAndPoints:
         assert out.ok is False
         assert await db.get_player_items("g1", "u1")
 
+    async def test_decompose_many_success(self, ctx):
+        db, svc, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        await db.add_item("g1", "u1", "盾牌", 1, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        out = await svc.decompose_many(
+            "g1", "u1", "Alice", [(1, None, 1), (2, None, 1)]
+        )
+        assert out.ok is True
+        assert out.points == 100
+        assert (await db.get_player("g1", "u1")).faith_points == before + 100
+        assert out.reply.count("已分解") == 2
+        assert await db.get_player_items("g1", "u1") == []
+
+    async def test_decompose_many_duplicate_target_aggregates(self, ctx):
+        db, svc, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 3, grade="C")
+
+        out = await svc.decompose_many(
+            "g1", "u1", "Alice", [(1, None, 1), (1, None, 2)]
+        )
+        assert out.ok is True
+        assert out.points == 150
+        assert await db.get_player_items("g1", "u1") == []
+
+    async def test_decompose_many_invalid_index_is_atomic(self, ctx):
+        db, svc, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        out = await svc.decompose_many(
+            "g1", "u1", "Alice", [(1, None, 1), (999, None, 1)]
+        )
+        assert out.ok is False and out.code == "not_found"
+        assert (await db.get_player("g1", "u1")).faith_points == before
+        assert (await db.get_player_items("g1", "u1"))[0]["quantity"] == 1
+
+    async def test_decompose_many_insufficient_is_atomic(self, ctx):
+        db, svc, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 2, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        out = await svc.decompose_many(
+            "g1", "u1", "Alice", [(1, None, 2), (1, None, 2)]
+        )
+        assert out.ok is False and out.code == "bad_quantity"
+        assert (await db.get_player("g1", "u1")).faith_points == before
+        assert (await db.get_player_items("g1", "u1"))[0]["quantity"] == 2
+
+    async def test_decompose_many_balance_cap_is_atomic(self, ctx):
+        db, svc, _ = ctx
+        player = await db.get_player("g1", "u1")
+        await db.update_faith_points(
+            "g1", "u1",
+            constants.FAITH_POINTS_MAX_BALANCE - int(player.faith_points or 0),
+            "test", "cap",
+        )
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+
+        out = await svc.decompose_many("g1", "u1", "Alice", [(1, None, 1)])
+        assert out.ok is False and out.code == "limit"
+        assert (await db.get_player_items("g1", "u1"))[0]["quantity"] == 1
+
+    async def test_decompose_many_replay(self, ctx):
+        db, svc, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        first = await svc.decompose_many(
+            "g1", "u1", "Alice", [(1, None, 1)], request_id="same"
+        )
+        assert first.ok is True
+        again = await svc.decompose_many(
+            "g1", "u1", "Alice", [(1, None, 1)], request_id="same"
+        )
+        assert again.ok is True and again.code == "replay"
+        assert (await db.get_player("g1", "u1")).faith_points == before + 50
+
+    async def test_decompose_many_remove_failure_rolls_back(self, ctx, monkeypatch):
+        db, svc, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        await db.add_item("g1", "u1", "盾牌", 1, grade="C")
+        # 先提交测试数据：transaction() 的回滚不应把 setup 一起撤掉
+        await db.commit()
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        original = db.remove_item
+        calls = {"n": 0}
+
+        async def failing(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 2:
+                return False
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(db, "remove_item", failing)
+        with pytest.raises(RuntimeError):
+            await svc.decompose_many(
+                "g1", "u1", "Alice", [(1, None, 1), (2, None, 1)]
+            )
+
+        # 第一件已扣的也要回滚
+        items = {i["item_name"]: i["quantity"] for i in await db.get_player_items("g1", "u1")}
+        assert items == {"铁剑": 1, "盾牌": 1}
+        assert (await db.get_player("g1", "u1")).faith_points == before
+
+    async def test_decompose_many_too_many(self, ctx):
+        db, svc, _ = ctx
+        out = await svc.decompose_many(
+            "g1", "u1", "Alice",
+            [(1, None, 1)] * (constants.LOTTERY_MAX_DECOMPOSE_ITEMS + 1),
+        )
+        assert out.ok is False and out.code == "too_many"
+
     async def test_grant_and_take(self, ctx):
         db, svc, _ = ctx
         out = await svc.grant_points("g1", "u1", "Alice", 1000, "admin", request_id="g1")

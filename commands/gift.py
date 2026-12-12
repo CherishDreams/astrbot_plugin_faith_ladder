@@ -19,6 +19,8 @@ except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日
     import logging
     logger = logging.getLogger(__name__)
 
+from astrbot_plugin_faith_ladder import constants
+from astrbot_plugin_faith_ladder.messages import GIFT_SEND_COOLDOWN_MSG
 from astrbot_plugin_faith_ladder.text_utils import CQ_CODE_RE
 
 
@@ -84,6 +86,19 @@ class GiftCommandsMixin:
             yield event.plain_result(f"{receiver_name} 有未处理的赠送，请先接受或拒绝后再发起新的赠送。")
             return
 
+        blocked, cd_msg = self._player_cooldown_block(
+            event, "gift_send", GIFT_SEND_COOLDOWN_MSG,
+            constants.INTERACTION_COOLDOWN_SECONDS,
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
+            return
+        self._player_cooldown_start(
+            event, "gift_send", constants.INTERACTION_COOLDOWN_SECONDS
+        )
+
         # 扣道具、扣手续费、写 pending 在同一事务内完成；失败整体回滚。
         try:
             outcome = await self.ladder_service.send_gift(
@@ -92,10 +107,12 @@ class GiftCommandsMixin:
                 item_raw, quantity,
             )
         except Exception:
+            self._player_cooldown_clear(event, "gift_send")
             logger.exception("[Gift] 赠送事务失败，已回滚")
             yield event.plain_result("赠送失败，已回滚；请稍后再试。")
             return
         if not outcome.ok:
+            self._player_cooldown_clear(event, "gift_send")
             yield event.plain_result(outcome.message)
             return
 

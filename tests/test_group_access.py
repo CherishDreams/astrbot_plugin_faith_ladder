@@ -13,6 +13,7 @@ import pytest
 
 from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
 from astrbot_plugin_faith_ladder.commands.gate import GateMixin
+from astrbot_plugin_faith_ladder.cooldown import CooldownManager
 
 ROOT = Path(__file__).resolve().parent.parent
 COMMANDS_DIR = ROOT / "commands"
@@ -230,20 +231,28 @@ class TestHelpRespectsGroupAccess:
     """帮助文本也是该群可见的输出，未启用的群必须同样静默。"""
 
     class _Event:
+        def get_sender_id(self):
+            return "999"
+
         def plain_result(self, text):
             return text
 
     class _HelpHost(ConfigMixin, GateMixin):
-        def __init__(self, config):
+        def __init__(self, config, is_god=True):
             self.config = config
+            self.cooldown_manager = CooldownManager()
+            self._is_god = is_god
 
         def _get_group_id(self, event):
             return "100"
 
-    async def _run(self, config):
+        async def _check_perm(self, event):
+            return self._is_god
+
+    async def _run(self, config, is_god=True):
         from astrbot_plugin_faith_ladder.commands.admin import AdminCommandsMixin
 
-        host = self._HelpHost(config)
+        host = self._HelpHost(config, is_god=is_god)
         return [r async for r in AdminCommandsMixin._help_impl(host, self._Event())]
 
     async def test_blacklisted_group_gets_silence(self):
@@ -255,3 +264,19 @@ class TestHelpRespectsGroupAccess:
     async def test_enabled_group_gets_help(self):
         replies = await self._run({"group_access_mode": "off"})
         assert replies and "天梯榜" in replies[0]
+
+    async def test_player_gets_player_only_help(self):
+        replies = await self._run({"group_access_mode": "off"}, is_god=False)
+        assert replies and "[玩家]" in replies[0]
+        assert "诸神权限" not in replies[0]
+        assert "管理员权限" not in replies[0]
+
+    async def test_help_cooldown_blocks_second(self):
+        from astrbot_plugin_faith_ladder.commands.admin import AdminCommandsMixin
+
+        host = self._HelpHost({"group_access_mode": "off"}, is_god=False)
+        event = self._Event()
+        first = [r async for r in AdminCommandsMixin._help_impl(host, event)]
+        second = [r async for r in AdminCommandsMixin._help_impl(host, event)]
+        assert first and "天梯榜帮助" in first[0]
+        assert second and "帮助冷却中" in second[0]

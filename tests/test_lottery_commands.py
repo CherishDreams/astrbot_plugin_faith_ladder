@@ -188,6 +188,21 @@ class TestDrawCommands:
         replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖 记录", message_id="m2")))
         assert replies and "最近一次抽奖" in replies[0]
 
+    async def test_record_has_independent_600s_cooldown(self, ctx):
+        """记录独立 600s：不拦抽奖，抽奖也不解记录窗口。"""
+        db, svc, host, player, _ = ctx
+        first = await _collect(host._lottery_draw_impl(_Event("道具抽奖 记录", message_id="r1")))
+        assert first == ["暂无抽奖记录。"]
+
+        second_event = _Event("道具抽奖 记录", message_id="r2")
+        second = await _collect(host._lottery_draw_impl(second_event))
+        assert second and "抽奖记录冷却中" in second[0]
+        assert second_event.stopped is True
+
+        # 记录窗口不挡抽奖
+        draw = await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        assert draw and "单抽" in draw[0]
+
     async def test_missing_message_id_still_draws(self, ctx):
         db, svc, host, player, _ = ctx
         event = _Event("道具抽奖")
@@ -361,11 +376,95 @@ class TestDecomposeAndPointsCommands:
         before = (await db.get_player("g1", "u1")).faith_points
         replies = await _collect(host._lottery_decompose_impl(_Event("道具分解 1")))
         assert replies and "已分解" in replies[0]
+        host.cooldown_manager.clear_all()
         replies2 = await _collect(host._lottery_decompose_impl(
             _Event("道具分解 铁剑（C级）", message_id="m2")
         ))
         assert replies2 and "已分解" in replies2[0]
         assert (await db.get_player("g1", "u1")).faith_points == before + 100
+
+    async def test_decompose_multiple_indices(self, ctx):
+        """1,2 一次分解两件；整批在同一快照上解析，编号不会错位。"""
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        await db.add_item("g1", "u1", "盾牌", 1, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        replies = await _collect(host._lottery_decompose_impl(_Event("道具分解 1,2")))
+        assert replies and replies[0].count("已分解") == 2
+        assert (await db.get_player("g1", "u1")).faith_points == before + 100
+        assert await db.get_player_items("g1", "u1") == []
+
+    async def test_decompose_multiple_names_and_quantities(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 3, grade="C")
+        await db.add_item("g1", "u1", "盾牌", 2, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        replies = await _collect(host._lottery_decompose_impl(
+            _Event("道具分解 铁剑*2，盾牌（C级） 1")
+        ))
+        assert replies and replies[0].count("已分解") == 2
+        assert (await db.get_player("g1", "u1")).faith_points == before + 150
+        items = {i["item_name"]: i["quantity"] for i in await db.get_player_items("g1", "u1")}
+        assert items == {"铁剑": 1, "盾牌": 1}
+
+    async def test_decompose_multiple_invalid_rejects_whole_batch(self, ctx):
+        """任一段无效则整批不执行，不扣道具、不返点、不占冷却。"""
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        replies = await _collect(host._lottery_decompose_impl(_Event("道具分解 1,999")))
+        assert replies and "没有找到道具" in replies[0]
+        assert (await db.get_player("g1", "u1")).faith_points == before
+        assert (await db.get_player_items("g1", "u1"))[0]["quantity"] == 1
+        assert host.cooldown_manager.check_cooldown("100:lottery_decompose", 1) is True
+
+    async def test_decompose_multiple_insufficient_rolls_back(self, ctx):
+        """重复写同一件且合计超库存：整批回滚，不能先扣一部分。"""
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 2, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        replies = await _collect(host._lottery_decompose_impl(
+            _Event("道具分解 1*2,1*2")
+        ))
+        assert replies and "数量必须" in replies[0]
+        assert (await db.get_player("g1", "u1")).faith_points == before
+        assert (await db.get_player_items("g1", "u1"))[0]["quantity"] == 2
+
+    async def test_decompose_multiple_too_many(self, ctx):
+        db, svc, host, player, _ = ctx
+        args = ",".join(["1"] * (constants.LOTTERY_MAX_DECOMPOSE_ITEMS + 1))
+        replies = await _collect(host._lottery_decompose_impl(_Event(f"道具分解 {args}")))
+        assert replies and "最多分解" in replies[0]
+
+    async def test_decompose_cooldown_120s(self, ctx):
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 2, grade="C")
+        first = await _collect(host._lottery_decompose_impl(_Event("道具分解 1")))
+        assert first and "已分解" in first[0]
+
+        second_event = _Event("道具分解 1", message_id="m2")
+        second = await _collect(host._lottery_decompose_impl(second_event))
+        assert second and "道具分解冷却中" in second[0]
+        assert second_event.stopped is True
+
+    async def test_decompose_replay_same_message(self, ctx):
+        """同一 message_id 重发多分解：整批回放，不重复扣道具。"""
+        db, svc, host, player, _ = ctx
+        await db.add_item("g1", "u1", "铁剑", 1, grade="C")
+        await db.add_item("g1", "u1", "盾牌", 1, grade="C")
+        before = (await db.get_player("g1", "u1")).faith_points
+
+        first = await _collect(host._lottery_decompose_impl(_Event("道具分解 1,2", message_id="same")))
+        assert first and first[0].count("已分解") == 2
+        host.cooldown_manager.clear_all()
+        replay = await _collect(host._lottery_decompose_impl(_Event("道具分解 1,2", message_id="same")))
+        assert replay and "未重复扣点" in replay[0]
+        assert (await db.get_player("g1", "u1")).faith_points == before + 100
+        assert await db.get_player_items("g1", "u1") == []
 
     async def test_grant_and_take_by_name(self, ctx):
         db, svc, host, player, _ = ctx

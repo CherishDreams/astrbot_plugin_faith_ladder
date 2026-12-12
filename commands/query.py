@@ -14,7 +14,6 @@ import random
 from typing import TYPE_CHECKING, Optional
 
 from astrbot_plugin_faith_ladder import constants
-from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import (
     INVENTORY_COOLDOWN_MSG,
     INVENTORY_EASTER_EGG_MESSAGES,
@@ -37,7 +36,6 @@ class QueryCommandsMixin:
                 yield event.plain_result(gate_msg)
             return
         group_id = self._get_group_id(event)
-        user_id = str(event.get_sender_id())
 
         args = self._get_args(event, "查询")
         if not args:
@@ -95,17 +93,15 @@ class QueryCommandsMixin:
 
         # 诸神/管理员与批量查询不受冷却限制；普通玩家按人计 600s
         if not has_perm:
-            cooldown_seconds = self._cfg("query_cooldown_seconds")
-            cd_key = f"{user_id}:query"
-            blocked, cd_msg = cooldown_check(
-                self.cooldown_manager, cd_key, cooldown_seconds, QUERY_COOLDOWN_MSG
+            blocked, cd_msg = self._player_cooldown_block(
+                event, "query", QUERY_COOLDOWN_MSG
             )
             if blocked:
                 if cd_msg:
                     yield event.plain_result(cd_msg)
                 self._stop_event_quietly(event)
                 return
-            self.cooldown_manager.set_cooldown(cd_key)
+            self._player_cooldown_start(event, "query")
 
         init_ladder = constants.INIT_LADDER_SCORE
         init_pilgrimage = constants.INIT_PILGRIMAGE_SCORE
@@ -149,7 +145,6 @@ class QueryCommandsMixin:
                 yield event.plain_result(gate_msg)
             return
         group_id = self._get_group_id(event)
-        user_id = str(event.get_sender_id())
 
         has_perm = await self._check_perm(event)
 
@@ -173,17 +168,15 @@ class QueryCommandsMixin:
             names = [self_player.player_name]
 
             # 查询储物空间与「查询」共用冷却时长，但各记各的窗口（键不同）
-            cooldown_seconds = self._cfg("query_cooldown_seconds")
-            cd_key = f"{user_id}:inventory"
-            blocked, cd_msg = cooldown_check(
-                self.cooldown_manager, cd_key, cooldown_seconds, INVENTORY_COOLDOWN_MSG
+            blocked, cd_msg = self._player_cooldown_block(
+                event, "inventory", INVENTORY_COOLDOWN_MSG
             )
             if blocked:
                 if cd_msg:
                     yield event.plain_result(cd_msg)
                 self._stop_event_quietly(event)
                 return
-            self.cooldown_manager.set_cooldown(cd_key)
+            self._player_cooldown_start(event, "inventory")
 
             # 储物空间彩蛋：非诸神查自己时独立掷骰，命中即回一条
             if self._cfg("inventory_easter_egg_enabled"):

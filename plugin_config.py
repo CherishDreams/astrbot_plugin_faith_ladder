@@ -2,7 +2,7 @@
 配置读取的唯一入口：默认值与类型以 `_conf_schema.json` 为唯一事实来源。
 
 为什么集中：此前 60 处 `self.config.get(key, default)` 各自带默认值，已经出现
-"帮助文案显示 600、实际生效 5"这类不一致（query_cooldown_seconds）。默认值只应写
+"帮助文案显示 600、实际生效 5"这类不一致（player_cooldown_seconds）。默认值只应写
 一份，否则每次改默认值都得靠人搜遍全部调用点。
 
 顺带把"WebUI 写了 null / 存成字符串"这类脏值统一挡在读取层：按 schema 声明的类型
@@ -130,6 +130,23 @@ def cfg_get(config: Optional[dict], key: str, default: Any = None) -> Any:
     if raw is _MISSING or raw is None:
         return copy.deepcopy(schema_default)
     return _cast(raw, type_name, copy.deepcopy(schema_default))
+
+
+def player_cooldown_seconds(config: Optional[dict]) -> int:
+    """玩家指令 600 档冷却：配置值，代码强制最低 600。
+
+    覆盖查询 / 查询储物空间 / 信仰注册 / 天梯榜帮助 / 抽奖记录。
+    赠送 / 祈愿 / 抽奖 / 分解是固定的 120 秒（constants.INTERACTION_COOLDOWN_SECONDS），
+    不经过这里。帮助文案与指令实现共用本函数，避免显示值和实际值不一致。
+    """
+    from astrbot_plugin_faith_ladder import constants
+
+    value = cfg_get(config, "player_cooldown_seconds")
+    try:
+        value = int(value)
+    except (TypeError, ValueError):
+        value = constants.PLAYER_COOLDOWN_MIN_SECONDS
+    return max(constants.PLAYER_COOLDOWN_MIN_SECONDS, value)
 
 
 def config_snapshot(config: Optional[dict], keys: Iterable[str]) -> Tuple[str, ...]:

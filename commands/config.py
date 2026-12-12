@@ -13,7 +13,7 @@
 
 from __future__ import annotations
 
-from astrbot_plugin_faith_ladder.plugin_config import cfg_get
+from astrbot_plugin_faith_ladder.plugin_config import cfg_get, player_cooldown_seconds
 
 
 class ConfigMixin:
@@ -22,3 +22,7 @@ class ConfigMixin:
     def _cfg(self, key: str):
         """读取配置项：默认值与类型来自 `_conf_schema.json`。"""
         return cfg_get(self.config, key)
+
+    def _player_cooldown_seconds(self) -> int:
+        """玩家指令 600 档冷却（查询/储物/信仰注册/帮助/抽奖记录）。"""
+        return player_cooldown_seconds(self.config)

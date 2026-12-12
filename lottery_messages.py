@@ -14,16 +14,24 @@ from astrbot_plugin_faith_ladder.item_utils import format_item_display
 
 LOTTERY_USAGE = (
     "用法：道具抽奖 [十连|10|记录]\n"
-    "  道具抽奖        单抽（消耗 {single} 信仰点）\n"
-    "  道具抽奖 十连   十连（消耗 {ten} 信仰点）\n"
-    "  道具抽奖 记录   查看最近一次抽奖结果（不消耗）"
-).format(single=constants.LOTTERY_SINGLE_COST, ten=constants.LOTTERY_TEN_COST)
+    "  道具抽奖        单抽（消耗 {single} 信仰点，冷却 {cooldown}s）\n"
+    "  道具抽奖 十连   十连（消耗 {ten} 信仰点，与单抽共用冷却）\n"
+    "  道具抽奖 记录   查看最近一次抽奖结果（独立冷却，默认 {record_cooldown}s）"
+).format(
+    single=constants.LOTTERY_SINGLE_COST,
+    ten=constants.LOTTERY_TEN_COST,
+    cooldown=constants.INTERACTION_COOLDOWN_SECONDS,
+    record_cooldown=constants.PLAYER_COOLDOWN_MIN_SECONDS,
+)
 
 DECOMPOSE_USAGE = (
-    "用法：道具分解 <编号|道具名> [数量]\n"
-    "  编号按「查询储物空间」的序号；数量可写 3、*3 或直接跟在后面。\n"
-    "示例：道具分解 1 / 道具分解 铁剑*2 / 道具分解 铁剑（A级） 3"
+    "用法：道具分解 <编号|道具名> [数量] [，<编号|道具名> [数量] ...]\n"
+    "  多个道具用逗号（，/、/;）分隔；编号按「查询储物空间」的序号。\n"
+    "  数量可写 3、*3 或直接跟在后面；逗号只分隔道具，不表示数量。\n"
+    "  示例：道具分解 1,2 / 道具分解 铁剑*2, 盾牌（A级） 3\n"
+    "  整批分解：任一项无效则整批不执行。"
 )
+TOO_MANY_DECOMPOSE_ITEMS = "一次最多分解 {limit} 项，请分几次处理。"
 
 GRANT_USAGE = "用法：赐予信仰点 <@用户|玩家名> <数量>（单次最多 100 万）"
 TAKE_USAGE = "用法：扣除信仰点 <@用户|玩家名> <数量>（余额不足会拒绝）"

@@ -10,6 +10,8 @@
 2. 功能开关：`feature_*_enabled` 关掉时**静默**跳过，并 `stop_event()` 阻止宿主
    LLM 对同一条指令再补一句（否则“关闭的功能”仍会冒出 AI 回复）
 3. 状态阻断：玩家身上的状态带 `block_actions`（如「沉默」禁止祷词/赠送）时回提示
+4. 玩家指令冷却：`_player_cooldown_block/start/clear` 统一键格式与「同一窗口只提示一次」；
+   600 档与 120 档的时长由调用方显式传入或默认取 `player_cooldown_seconds`
 
 `action` 是动作标识（见下面的 ACTION_* 表），由各实现体在调用闸门时传入。
 约定：mixin 只放实现体，装饰器留在 main.py（见 commands/__init__.py）。
@@ -19,6 +21,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Dict, List, Optional, Tuple
 
+from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import FEATURE_LABELS, STATUS_BLOCKED_MSG
 from astrbot_plugin_faith_ladder.text_utils import to_halfwidth
 
@@ -143,6 +146,40 @@ class GateMixin:
             stop()
         except Exception as e:
             logger.debug(f"[Gate] stop_event 失败，静默不受影响: {e}")
+
+    def _player_cooldown_block(
+        self,
+        event: "AstrMessageEvent",
+        action: str,
+        message: str,
+        seconds: Optional[int] = None,
+    ) -> Tuple[bool, Optional[str]]:
+        """玩家指令冷却判定；返回 `(是否拦截, 提示文案)`。
+
+        `seconds` 省略时走 `player_cooldown_seconds`（600 档，最低 600）；
+        120 档（赠送/祈愿/抽奖/分解）调用方显式传
+        `constants.INTERACTION_COOLDOWN_SECONDS`。
+        """
+        if seconds is None:
+            seconds = self._player_cooldown_seconds()
+        key = f"{event.get_sender_id()}:{action}"
+        return cooldown_check(self.cooldown_manager, key, seconds, message)
+
+    def _player_cooldown_start(
+        self,
+        event: "AstrMessageEvent",
+        action: str,
+        seconds: Optional[int] = None,
+    ) -> None:
+        """开启一个新的冷却窗口。"""
+        if seconds is None:
+            seconds = self._player_cooldown_seconds()
+        if seconds > 0:
+            self.cooldown_manager.set_cooldown(f"{event.get_sender_id()}:{action}")
+
+    def _player_cooldown_clear(self, event: "AstrMessageEvent", action: str) -> None:
+        """清除冷却（用于失败回滚：失败不应烧掉窗口）。"""
+        self.cooldown_manager.clear_cooldown(f"{event.get_sender_id()}:{action}")
 
     async def _gate_actor_player(self, event: "AstrMessageEvent"):
         """闸门要判定的"发起人"玩家：QQ 绑定优先，回退名片宽松识别。

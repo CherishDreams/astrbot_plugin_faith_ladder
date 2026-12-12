@@ -8,6 +8,7 @@ from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
 from astrbot_plugin_faith_ladder.commands.gate import GateMixin
 from astrbot_plugin_faith_ladder.commands.gift import GiftCommandsMixin
+from astrbot_plugin_faith_ladder.cooldown import CooldownManager
 from astrbot_plugin_faith_ladder.item_utils import parse_item_args
 from astrbot_plugin_faith_ladder.ladder_service import LadderService
 from astrbot_plugin_faith_ladder.models import Player
@@ -167,6 +168,7 @@ class _GiftCommandHost(ConfigMixin, GateMixin, GiftCommandsMixin):
         self._is_god = False
         self._receiver = None
         self._args = ""
+        self.cooldown_manager = CooldownManager()
 
     async def _check_perm(self, event):
         return self._is_god
@@ -208,6 +210,25 @@ async def test_gift_command_success_shows_fee(db_manager):
     assert "手续费：20 信仰点（不退还）" in results[0]
     assert "等待 Bob 接受" in results[0]
     assert (await db_manager.get_player("g1", "u1")).faith_points == 80
+
+
+@pytest.mark.asyncio
+async def test_gift_send_cooldown_blocks(db_manager):
+    """赠送 120s 冷却：参数与 pending 都合法，但窗口内直接拦。"""
+    await _seed(db_manager, item=("铁剑", 2, "C"))
+    host = _GiftCommandHost(
+        db_manager, {"inventory_capacity": 50, "feature_gift_enabled": True}
+    )
+    host._receiver = Player(player_id="u1", group_id="g1", player_name="Alice")
+    host._parse_item_args = parse_item_args
+    host._args = "Bob 铁剑（C级） 2"
+    host.cooldown_manager.set_cooldown("999:gift_send")
+
+    results = [r async for r in host._gift_item_impl(_Event())]
+    assert results and "赠送冷却中" in results[0]
+    # 冷却拦截不应扣道具/扣点
+    assert (await db_manager.get_player("g1", "u1")).faith_points == 100
+    assert (await db_manager.get_player_items("g1", "u1"))[0]["quantity"] == 2
 
 
 @pytest.mark.asyncio

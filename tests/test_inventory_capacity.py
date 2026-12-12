@@ -14,6 +14,7 @@ from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
 from astrbot_plugin_faith_ladder.commands.gate import GateMixin
 from astrbot_plugin_faith_ladder.commands.gift import GiftCommandsMixin
 from astrbot_plugin_faith_ladder.commands.inventory import InventoryCommandsMixin
+from astrbot_plugin_faith_ladder.cooldown import CooldownManager
 from astrbot_plugin_faith_ladder.db_manager import DatabaseManager
 from astrbot_plugin_faith_ladder.ladder_service import LadderService
 from astrbot_plugin_faith_ladder.message_formatter import format_inventory
@@ -243,6 +244,7 @@ class _GiftHost(ConfigMixin, GateMixin, GiftCommandsMixin):
         self.ladder_service = LadderService(db, config_getter=lambda: dict(config))
         self._is_god = False
         self._receiver = None
+        self.cooldown_manager = CooldownManager()
 
     async def _check_perm(self, event):
         return self._is_god

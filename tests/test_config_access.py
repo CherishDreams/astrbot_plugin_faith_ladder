@@ -2,7 +2,7 @@
 配置读取层（plugin_config.py / ConfigMixin._cfg）的测试与两条静态守卫。
 
 背景：此前 60 处 `self.config.get(key, default)` 各写各的默认值，已经出现
-"帮助里 query_cooldown_seconds 显示 600、实际生效 5"这类不一致。现在默认值以
+"帮助里 player_cooldown_seconds 显示 600、实际生效 5"这类不一致。现在默认值以
 `_conf_schema.json` 为唯一事实来源，本文件锁住这条约定。
 """
 
@@ -42,13 +42,13 @@ class TestSchemaLoads:
 
     def test_schema_keys_helper(self):
         assert "inventory_capacity" in schema_keys()
-        assert schema_has("query_cooldown_seconds") is True
+        assert schema_has("player_cooldown_seconds") is True
         assert schema_has("不存在的键") is False
 
 
 class TestCfgGetDefaults:
     def test_defaults_come_from_schema(self):
-        assert cfg_get({}, "query_cooldown_seconds") == 600
+        assert cfg_get({}, "player_cooldown_seconds") == 600
         assert cfg_get({}, "inventory_capacity") == 50
         assert cfg_get({}, "inventory_easter_egg_probability") == 0.001
         assert cfg_get({}, "auto_backup_enabled") is True
@@ -61,7 +61,7 @@ class TestCfgGetDefaults:
 
     def test_null_value_falls_back_to_default(self):
         """WebUI 存了 null 时按默认值处理，而不是把 None 传进业务代码。"""
-        assert cfg_get({"query_cooldown_seconds": None}, "query_cooldown_seconds") == 600
+        assert cfg_get({"player_cooldown_seconds": None}, "player_cooldown_seconds") == 600
         assert cfg_get({"admin_ids": None}, "admin_ids") == []
 
     def test_list_default_is_copied(self):
@@ -74,12 +74,12 @@ class TestCfgGetDefaults:
 
 class TestCfgGetCasting:
     def test_int_from_strings_and_floats(self):
-        assert cfg_get({"query_cooldown_seconds": "7"}, "query_cooldown_seconds") == 7
-        assert cfg_get({"query_cooldown_seconds": "7.0"}, "query_cooldown_seconds") == 7
-        assert cfg_get({"query_cooldown_seconds": 7.9}, "query_cooldown_seconds") == 7
+        assert cfg_get({"player_cooldown_seconds": "7"}, "player_cooldown_seconds") == 7
+        assert cfg_get({"player_cooldown_seconds": "7.0"}, "player_cooldown_seconds") == 7
+        assert cfg_get({"player_cooldown_seconds": 7.9}, "player_cooldown_seconds") == 7
 
     def test_bad_int_falls_back(self):
-        assert cfg_get({"query_cooldown_seconds": "abc"}, "query_cooldown_seconds") == 600
+        assert cfg_get({"player_cooldown_seconds": "abc"}, "player_cooldown_seconds") == 600
 
     def test_bool_forms(self):
         for raw in ("true", "1", "yes", "on", "是", "开", True):
@@ -129,10 +129,19 @@ class TestHelpUsesSchemaDefaults:
     def test_configured_values_still_shown(self):
         from astrbot_plugin_faith_ladder.message_formatter import format_help
 
-        text = format_help({"query_cooldown_seconds": 42})
-        assert "42" in text
+        text = format_help({"player_cooldown_seconds": 900})
+        assert "900" in text
         # 初始分已固定为代码常量
         assert "登神之路 1000" in text
+
+    def test_below_minimum_is_clamped_to_schema_floor(self):
+        """配置低于 600（含 0）一律按 600 生效。"""
+        from astrbot_plugin_faith_ladder.message_formatter import format_help
+
+        text = format_help({"player_cooldown_seconds": 42})
+        query_line = next(line for line in text.splitlines() if line.startswith("查询 "))
+        assert "冷却 600s" in query_line
+        assert "42" not in query_line
 
 
 class TestNoBareConfigGet:

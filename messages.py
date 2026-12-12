@@ -28,6 +28,11 @@ BATCH_COOLDOWN_MSG = "批量录入冷却中，请 {seconds} 秒后再试。"
 OATH_COOLDOWN_MSG = "冷却中，请 {seconds} 秒后再试。"
 WISH_COOLDOWN_MSG = "祈愿冷却中，请 {seconds} 秒后再试。"
 LOTTERY_COOLDOWN_MSG = "抽奖冷却中，请 {seconds} 秒后再试。"
+LOTTERY_RECORD_COOLDOWN_MSG = "抽奖记录冷却中，请 {seconds} 秒后再试。"
+LOTTERY_DECOMPOSE_COOLDOWN_MSG = "道具分解冷却中，请 {seconds} 秒后再试。"
+GIFT_SEND_COOLDOWN_MSG = "赠送冷却中，请 {seconds} 秒后再试。"
+FAITH_REGISTER_COOLDOWN_MSG = "信仰注册冷却中，请 {seconds} 秒后再试。"
+HELP_COOLDOWN_MSG = "帮助冷却中，请 {seconds} 秒后再试。"
 LOTTERY_LIST_COOLDOWN_MSG = "抽奖列表冷却中，请 {seconds} 秒后再试。"
 
 # ========== 指令名 ==========

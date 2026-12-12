@@ -20,7 +20,8 @@ from astrbot_plugin_faith_ladder.text_utils import (
 from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import (
-    OATH_COOLDOWN_MSG, PERMISSION_DENIED, PLAYER_NOT_FOUND,
+    FAITH_REGISTER_COOLDOWN_MSG, OATH_COOLDOWN_MSG, PERMISSION_DENIED,
+    PLAYER_NOT_FOUND,
 )
 from astrbot_plugin_faith_ladder.models import (
     FAITH_TO_PATH, VALID_CLASSES, VALID_FAITHS, VALID_PATHS,
@@ -425,6 +426,16 @@ class PlayerCommandsMixin:
             )
             return
 
+        # 冷却放在「已有绑定」早退之后：名片写错可立即改完重试，不会白烧 600s。
+        blocked, cd_msg = self._player_cooldown_block(
+            event, "faith_register", FAITH_REGISTER_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
+            return
+
         # 与「录入玩家」共用同一套名片读取：no_cache 新读 → At 原文 → 成员列表。
         # 自助注册通常没有 @，At 原文为空，主要靠 no_cache 解决"刚改完名片就读到旧版"。
         card, card_source, parsed, card_error = await self._fetch_member_card(
@@ -498,6 +509,7 @@ class PlayerCommandsMixin:
             yield event.plain_result(f"玩家「{player_name}」已在本宇宙中。{would_be}")
             return
 
+        self._player_cooldown_start(event, "faith_register")
         success, message = await self.ladder_service.register_player(
             group_id, player_name, faith_name, class_name,
             constants.INIT_LADDER_SCORE, constants.INIT_PILGRIMAGE_SCORE,
@@ -506,6 +518,7 @@ class PlayerCommandsMixin:
             specific_faith=specific_faith,
         )
         if not success:
+            self._player_cooldown_clear(event, "faith_register")
             yield event.plain_result(message)
             return
 

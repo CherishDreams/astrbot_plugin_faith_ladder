@@ -28,7 +28,6 @@ except ImportError:  # 无 AstrBot 环境（如跑测试）时退回标准库日
     logger = logging.getLogger(__name__)
 
 from astrbot_plugin_faith_ladder import constants
-from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.messages import PERMISSION_DENIED, WISH_COOLDOWN_MSG
 from astrbot_plugin_faith_ladder.text_utils import chunk_texts, split_rename_pair
 
@@ -147,9 +146,6 @@ class WishCommandsMixin:
         except Exception as e:
             logger.error(f"[Wish] 发送失败: {e}")
 
-    def _wish_cooldown_seconds(self) -> int:
-        return constants.WISH_COOLDOWN_SECONDS
-
     async def _wish_actor(self, event: "AstrMessageEvent"):
         """取发起者玩家（强身份）。取不到时直接给出提示文案。"""
         player = await self._resolve_self_player(event)
@@ -163,15 +159,17 @@ class WishCommandsMixin:
         """冷却判定；返回 `(是否拦截, 提示文案)`。
 
         同一冷却窗口只提示一次：首次命中给出文案，之后返回 `(True, None)` 静默。
+        祈愿各动作统一 120s，但键按动作分开，互不占用。
         """
-        seconds = self._wish_cooldown_seconds()
-        key = f"{event.get_sender_id()}:wish:{action}"
-        return cooldown_check(self.cooldown_manager, key, seconds, WISH_COOLDOWN_MSG)
+        return self._player_cooldown_block(
+            event, f"wish:{action}", WISH_COOLDOWN_MSG,
+            constants.INTERACTION_COOLDOWN_SECONDS,
+        )
 
     def _wish_start_cooldown(self, event: "AstrMessageEvent", action: str) -> None:
-        seconds = self._wish_cooldown_seconds()
-        if seconds > 0:
-            self.cooldown_manager.set_cooldown(f"{event.get_sender_id()}:wish:{action}")
+        self._player_cooldown_start(
+            event, f"wish:{action}", constants.INTERACTION_COOLDOWN_SECONDS
+        )
 
     async def _wish_after_gate(self, event, action: str, call):
         """闸门之后的公共骨架：群名单 → 冷却 → 强身份 → 调服务 → 合并一条回执。
@@ -220,6 +218,14 @@ class WishCommandsMixin:
             self._stop_event_quietly(event)
             return
 
+        blocked, cooldown_msg = self._wish_cooldown_block(event, "lobby")
+        if blocked:
+            if cooldown_msg:
+                yield event.plain_result(cooldown_msg)
+            self._stop_event_quietly(event)
+            return
+        self._wish_start_cooldown(event, "lobby")
+
         outcome = await self.wish_service.list_open(group_id)
         yield event.plain_result(outcome.reply)
 
@@ -245,6 +251,14 @@ class WishCommandsMixin:
         if unbound:
             yield event.plain_result(unbound)
             return
+
+        blocked, cooldown_msg = self._wish_cooldown_block(event, "create")
+        if blocked:
+            if cooldown_msg:
+                yield event.plain_result(cooldown_msg)
+            self._stop_event_quietly(event)
+            return
+        self._wish_start_cooldown(event, "create")
 
         outcome = await self.wish_service.create(
             group_id, player.player_id, player.player_name, capacity

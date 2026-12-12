@@ -233,6 +233,53 @@ class TestFormatHelpInitScores:
         assert "觐见之梯 100" in text
 
 
+class TestFormatHelpPlayerView:
+    """玩家视角只显示玩家指令；诸神/超管指令与权限标签全部隐藏。"""
+
+    def test_player_view_keeps_player_commands(self):
+        text = format_help({}, is_god=False)
+        for expected in (
+            "[玩家]", "信仰注册", "[窥探棋局]", "查询储物空间",
+            "[储物空间]", "[道具抽奖]", "道具分解", "[赠送道具]",
+            "赠送道具", "接受道具", "拒绝道具", "[祈愿试炼]",
+            "祈愿组队", "天梯榜帮助",
+        ):
+            assert expected in text, f"玩家帮助缺少 {expected}"
+        assert "职业: " in text and "命途: " in text
+
+    def test_player_view_hides_god_and_admin_sections(self):
+        text = format_help({}, is_god=False)
+        for hidden in (
+            "[排行榜]", "[积分管理]", "[身份绑定]", "[状态]", "[群管]", "[管理]",
+        ):
+            assert hidden not in text, f"玩家帮助不该出现 {hidden}"
+        for label in ("(诸神权限)", "(管理员权限)", "(诸神)"):
+            assert label not in text
+
+    def test_player_view_hides_god_command_names(self):
+        text = format_help({}, is_god=False)
+        for hidden in (
+            "\n天梯榜 -", "觐见榜", "录入积分", "批量录入", "录入玩家",
+            "设置职业", "立誓 <", "弃誓 <", "白名单", "同步白名单",
+            "赐予道具", "收回道具", "清除储物空间", "绑定QQ @",
+            "添加状态", "移除状态", "清除状态", "重命名状态",
+            "祈愿管理", "禁言", "赐予信仰点", "扣除信仰点",
+            "抽奖列表", "重置抽奖概率", "未绑定",
+        ):
+            assert hidden not in text, f"玩家帮助不该出现 {hidden}"
+
+    def test_two_cooldown_tiers_are_displayed(self):
+        text = format_help({}, is_god=False)
+        assert "冷却 600s" in text, "查询/信仰注册/帮助/记录应显示 600 档"
+        assert "冷却 120s" in text, "赠送/祈愿/抽奖/分解应显示 120 档"
+
+    def test_god_view_is_still_full(self):
+        text = format_help({}, is_god=True)
+        assert "[排行榜]" in text and "[管理]" in text
+        assert "(诸神权限)" in text and "(管理员权限)" in text
+        assert "\n天梯榜 -" in text
+
+
 class TestChunkTexts:
     """合并播报时的分块：按条合并、不拆单条、空白条目丢弃。"""
 

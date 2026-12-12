@@ -93,7 +93,7 @@ def _cfg(**overrides):
     config = {
         "inventory_easter_egg_enabled": True,
         "inventory_easter_egg_probability": 0.5,
-        "query_cooldown_seconds": 0,
+        "player_cooldown_seconds": 600,
     }
     config.update(overrides)
     return config
@@ -148,7 +148,7 @@ class TestInventoryCooldown:
     """普通玩家查储物空间有冷却；诸神与批量查询豁免。"""
 
     async def test_second_query_is_blocked(self, db_manager):
-        host = _Host(db_manager, _cfg(query_cooldown_seconds=600, inventory_easter_egg_probability=0.0))
+        host = _Host(db_manager, _cfg(player_cooldown_seconds=600, inventory_easter_egg_probability=0.0))
         assert await _run(host) == [REAL]
         second = await _run(host)
         assert len(second) == 1
@@ -157,13 +157,16 @@ class TestInventoryCooldown:
     async def test_gods_are_exempt(self, db_manager):
         host = _Host(
             db_manager,
-            _cfg(query_cooldown_seconds=600, inventory_easter_egg_probability=0.0),
+            _cfg(player_cooldown_seconds=600, inventory_easter_egg_probability=0.0),
             has_perm=True, args="Alice",
         )
         assert await _run(host) == [REAL]
         assert await _run(host) == [REAL]
 
-    async def test_cooldown_zero_disables_limit(self, db_manager):
-        host = _Host(db_manager, _cfg(query_cooldown_seconds=0, inventory_easter_egg_probability=0.0))
+    async def test_cooldown_below_minimum_still_blocks(self, db_manager):
+        """0 不再表示不限制；低于 600 一律按 600。"""
+        host = _Host(db_manager, _cfg(player_cooldown_seconds=0, inventory_easter_egg_probability=0.0))
         assert await _run(host) == [REAL]
-        assert await _run(host) == [REAL]
+        second = await _run(host)
+        assert len(second) == 1
+        assert "冷却中" in second[0]

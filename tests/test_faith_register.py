@@ -16,7 +16,9 @@ import pytest
 
 from astrbot_plugin_faith_ladder import card_utils
 from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
+from astrbot_plugin_faith_ladder.commands.gate import GateMixin
 from astrbot_plugin_faith_ladder.commands.player import PlayerCommandsMixin
+from astrbot_plugin_faith_ladder.cooldown import CooldownManager
 from astrbot_plugin_faith_ladder.ladder_service import LadderService
 from astrbot_plugin_faith_ladder.models import FAITH_TO_PATH
 from astrbot_plugin_faith_ladder.text_utils import extract_args
@@ -70,7 +72,7 @@ def stubbed_components(monkeypatch):
     _mod("astrbot.core.message.components", At=_Segment, Plain=_Segment)
 
 
-class _Host(ConfigMixin, PlayerCommandsMixin):
+class _Host(ConfigMixin, PlayerCommandsMixin, GateMixin):
     def __init__(self, db_manager, config=None):
         self.db_manager = db_manager
         self.ladder_service = LadderService(db_manager)
@@ -82,6 +84,7 @@ class _Host(ConfigMixin, PlayerCommandsMixin):
         self._specific_class_prefixes = card_utils.build_specific_class_prefix_index(
             self._sorted_specific_classes
         )
+        self.cooldown_manager = CooldownManager()
         self.gate_calls = []
 
     async def _gate(self, event, action=None):
@@ -213,6 +216,14 @@ class TestFaithRegisterGate:
         replies = await _run(host, _Event(card=CARD, message_str="信仰注册"))
 
         assert replies == ["本群未启用"]
+        assert await db_manager.get_player_by_name("10001", "子琅") is None
+
+    async def test_cooldown_blocks_registration(self, db_manager, stubbed_components):
+        host = _Host(db_manager)
+        host.cooldown_manager.set_cooldown(f"{QQ}:faith_register")
+        replies = await _run(host, _Event(card=CARD, message_str="信仰注册"))
+
+        assert "信仰注册冷却中" in str(replies[0])
         assert await db_manager.get_player_by_name("10001", "子琅") is None
 
 

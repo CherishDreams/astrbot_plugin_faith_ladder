@@ -15,7 +15,7 @@ if TYPE_CHECKING:
 
 from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.message_formatter import format_help
-from astrbot_plugin_faith_ladder.messages import PERMISSION_DENIED
+from astrbot_plugin_faith_ladder.messages import HELP_COOLDOWN_MSG, PERMISSION_DENIED
 from astrbot_plugin_faith_ladder.models import VALID_FAITHS
 try:
     from astrbot.api import logger
@@ -363,7 +363,20 @@ class AdminCommandsMixin:
             if gate_msg:
                 yield event.plain_result(gate_msg)
             return
-        text = format_help(dict(self.config))
+
+        blocked, cd_msg = self._player_cooldown_block(
+            event, "help", HELP_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
+            return
+        self._player_cooldown_start(event, "help")
+
+        # 玩家只看到玩家指令；诸神/群管看到完整帮助
+        is_god = await self._check_perm(event)
+        text = format_help(dict(self.config), is_god=is_god)
         yield event.plain_result(text)
 
     async def _group_member_change_impl(self, event: "AstrMessageEvent"):

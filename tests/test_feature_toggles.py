@@ -225,6 +225,41 @@ class TestHelpHidesDisabledFeatures:
         assert "天梯榜帮助 - 显示本帮助" in text
 
 
+class TestPlayerHelpFeatureToggles:
+    """玩家视角同样按功能开关裁剪；诸神段本来就不显示。"""
+
+    def _help(self, **config):
+        from astrbot_plugin_faith_ladder.message_formatter import format_help
+
+        return format_help(dict(config), is_god=False)
+
+    def test_inventory_off_hides_section(self):
+        text = self._help(feature_inventory_enabled=False)
+        assert "[储物空间]" not in text
+        assert "查询储物空间" not in text
+
+    def test_lottery_off_hides_section(self):
+        text = self._help(feature_lottery_enabled=False)
+        assert "[道具抽奖]" not in text
+        assert "道具分解" not in text
+
+    def test_gift_off_hides_section(self):
+        assert "[赠送道具]" not in self._help(feature_gift_enabled=False)
+
+    def test_wish_off_hides_section(self):
+        assert "[祈愿试炼]" not in self._help(feature_wish_enabled=False)
+
+    def test_header_and_footer_always_present(self):
+        text = self._help(
+            feature_inventory_enabled=False,
+            feature_lottery_enabled=False,
+            feature_gift_enabled=False,
+            feature_wish_enabled=False,
+        )
+        assert "诸   神  愚   戏" in text
+        assert "天梯榜帮助 - 显示本帮助" in text
+
+
 class TestCheckPlayerRemoved:
     """「检测玩家」已被「信仰注册」取代：实现体、注册与帮助文案都不该再出现。"""
 

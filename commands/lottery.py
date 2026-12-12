@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Optional, Tuple
 
 if TYPE_CHECKING:
@@ -20,7 +21,11 @@ from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder import lottery_messages as messages
 from astrbot_plugin_faith_ladder.cooldown import cooldown_check
 from astrbot_plugin_faith_ladder.item_utils import extract_item_quantity
-from astrbot_plugin_faith_ladder.messages import PERMISSION_DENIED
+from astrbot_plugin_faith_ladder.messages import (
+    LOTTERY_DECOMPOSE_COOLDOWN_MSG,
+    LOTTERY_RECORD_COOLDOWN_MSG,
+    PERMISSION_DENIED,
+)
 from astrbot_plugin_faith_ladder.text_utils import chunk_texts, to_halfwidth
 
 
@@ -85,11 +90,21 @@ class LotteryCommandsMixin:
 
         args = self._lottery_args(event, "道具抽奖", "抽奖", "lottery")
         if args == "记录":
+            blocked, cd_msg = self._player_cooldown_block(
+                event, "lottery_record", LOTTERY_RECORD_COOLDOWN_MSG
+            )
+            if blocked:
+                if cd_msg:
+                    yield event.plain_result(cd_msg)
+                self._stop_event_quietly(event)
+                return
+            self._player_cooldown_start(event, "lottery_record")
             try:
                 rows = await self.lottery_service.recent_draws(
                     group_id, player.player_id, 1
                 )
             except Exception:
+                self._player_cooldown_clear(event, "lottery_record")
                 logger.exception("[Lottery] 读取抽奖记录失败")
                 yield event.plain_result("读取抽奖记录失败，请稍后再试。")
                 return
@@ -123,10 +138,9 @@ class LotteryCommandsMixin:
                 yield event.plain_result(replay)
                 return
 
-        cd_key = f"{event.get_sender_id()}:lottery_draw"
-        blocked, cd_msg = cooldown_check(
-            self.cooldown_manager, cd_key,
-            constants.LOTTERY_COOLDOWN_SECONDS, self._lottery_cooldown_msg(),
+        blocked, cd_msg = self._player_cooldown_block(
+            event, "lottery_draw", self._lottery_cooldown_msg(),
+            constants.INTERACTION_COOLDOWN_SECONDS,
         )
         if blocked:
             if cd_msg:
@@ -134,7 +148,9 @@ class LotteryCommandsMixin:
             self._stop_event_quietly(event)
             return
         # 先 claim 再进服务：同人并发第二条在这里被拦；失败再清掉
-        self.cooldown_manager.set_cooldown(cd_key)
+        self._player_cooldown_start(
+            event, "lottery_draw", constants.INTERACTION_COOLDOWN_SECONDS
+        )
 
         try:
             outcome = await self.lottery_service.draw(
@@ -142,13 +158,13 @@ class LotteryCommandsMixin:
                 count=count, request_id=request_id,
             )
         except Exception:
-            self.cooldown_manager.clear_cooldown(cd_key)
+            self._player_cooldown_clear(event, "lottery_draw")
             logger.exception("[Lottery] 抽奖失败，已回滚")
             yield event.plain_result("抽奖失败，已回滚；请稍后再试。")
             return
 
         if not outcome.ok or outcome.code == "replay":
-            self.cooldown_manager.clear_cooldown(cd_key)
+            self._player_cooldown_clear(event, "lottery_draw")
         yield event.plain_result(outcome.reply)
         if outcome.rate_crossed and outcome.rate_notice:
             yield event.plain_result(
@@ -286,26 +302,62 @@ class LotteryCommandsMixin:
         if not args:
             yield event.plain_result(messages.DECOMPOSE_USAGE)
             return
-        target, index, raw_name, quantity, error = self._parse_decompose_args(args)
+        specs, error = self._parse_decompose_specs(args)
         if error:
             yield event.plain_result(error)
             return
 
         request_id = self._lottery_request_id(event)
+        if request_id:
+            try:
+                replay = await self.lottery_service.find_replay(
+                    group_id, player.player_id, "decompose", request_id
+                )
+            except Exception:
+                logger.exception("[Lottery] 分解回放检查失败，按新分解继续")
+                replay = None
+            if replay:
+                yield event.plain_result(replay)
+                return
+
+        blocked, cd_msg = self._player_cooldown_block(
+            event, "lottery_decompose", LOTTERY_DECOMPOSE_COOLDOWN_MSG,
+            constants.INTERACTION_COOLDOWN_SECONDS,
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
+            return
+        self._player_cooldown_start(
+            event, "lottery_decompose", constants.INTERACTION_COOLDOWN_SECONDS
+        )
+
         try:
-            outcome = await self.lottery_service.decompose(
-                group_id, player.player_id, player.player_name,
-                index=index, raw_name=raw_name, quantity=quantity,
-                request_id=request_id,
-            )
+            if len(specs) == 1:
+                index, raw_name, quantity = specs[0]
+                outcome = await self.lottery_service.decompose(
+                    group_id, player.player_id, player.player_name,
+                    index=index, raw_name=raw_name, quantity=quantity,
+                    request_id=request_id,
+                )
+            else:
+                outcome = await self.lottery_service.decompose_many(
+                    group_id, player.player_id, player.player_name,
+                    specs, request_id=request_id,
+                )
         except Exception:
+            self._player_cooldown_clear(event, "lottery_decompose")
             logger.exception("[Lottery] 分解失败，已回滚")
             yield event.plain_result("分解失败，已回滚；请稍后再试。")
             return
+        if not outcome.ok:
+            self._player_cooldown_clear(event, "lottery_decompose")
         yield event.plain_result(outcome.reply)
 
     @staticmethod
     def _parse_decompose_args(args: str):
+        """解析单个分解项，返回 (text, index, raw_name, quantity, error)。"""
         text = (args or "").strip()
         quantity = None
         token, qty = extract_item_quantity(text)
@@ -326,6 +378,33 @@ class LotteryCommandsMixin:
         if text.isdigit():
             return None, int(text), None, quantity, None
         return text, None, text, quantity, None
+
+    @classmethod
+    def _parse_decompose_specs(cls, args: str):
+        """解析一条或多条分解项，返回 ([(index, raw_name, quantity), ...], error)。
+
+        多个道具用逗号/分号/顿号/换行分隔；**不对整串做 to_halfwidth**，
+        否则全角道具名会被归一化掉，按名字就找不到了。每个分隔段仍走
+        `_parse_decompose_args`，数量写法与单条完全一致。
+        """
+        text = (args or "").strip()
+        if not text:
+            return [], messages.DECOMPOSE_USAGE
+        segments = [seg.strip() for seg in re.split(r"[,，;；、\n]", text)]
+        segments = [seg for seg in segments if seg]
+        if not segments:
+            return [], messages.DECOMPOSE_USAGE
+        if len(segments) > constants.LOTTERY_MAX_DECOMPOSE_ITEMS:
+            return [], messages.TOO_MANY_DECOMPOSE_ITEMS.format(
+                limit=constants.LOTTERY_MAX_DECOMPOSE_ITEMS
+            )
+        specs = []
+        for seg in segments:
+            _, index, raw_name, quantity, error = cls._parse_decompose_args(seg)
+            if error:
+                return [], error
+            specs.append((index, raw_name, quantity))
+        return specs, None
 
     # ── 发扣信仰点 ──
 
