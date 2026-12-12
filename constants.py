@@ -16,9 +16,6 @@ LEADERBOARD_DISPLAY_LIMIT = 10
 LEADERBOARD_MIN_LADDER_SCORE = 1100
 LEADERBOARD_CACHE_TTL = 120
 
-TIER_THRESHOLDS = [0, 1000, 1100, 1300, 1600, 2000, 2600, 3500, 5000]
-TIER_MARKS = ["☽", "☿", "♀", "♁", "♂", "♃", "♄", "♅", "☉"]
-
 # ========== 冷却 ==========
 
 LADDER_COOLDOWN_SECONDS = 600   # 天梯榜/觐见榜/批量录入/立誓/弃誓

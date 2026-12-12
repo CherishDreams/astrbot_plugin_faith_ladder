@@ -1,5 +1,15 @@
 # 更新日志
 
+## [4.1.1] - 2026-12-12
+
+### 变更
+- **移除位阶徽记**：天梯榜、觐见榜、玩家档案不再在名字前显示 `☽ ☿ ♀ …` 符号；删除 `progress.py`、`constants.TIER_THRESHOLDS` / `TIER_MARKS`、`LadderService._tier_marks` 及 `message_formatter` 的 `tier_marks` 参数。
+- 帮助/README 删除位阶徽记说明；无配置项、数据库、指令或数据变化。
+
+### 测试
+- 删除 `test_immersion.py` 的位阶徽记用例；同步 `test_ladder.py` 注释与 `test_formatter` 等守卫。
+- 全量 `py -3 -m pytest -q`：**1238 passed**。
+
 ## [4.1.0] - 2026-12-12
 
 ### 新增
