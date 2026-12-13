@@ -10,6 +10,7 @@
 
 import pytest
 
+from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.ladder_service import LadderService
 from astrbot_plugin_faith_ladder.message_formatter import (
     format_prayer_trigger,
@@ -60,6 +61,11 @@ class TestGodLoreLine:
 
 
 class TestPrayerCrit:
+    @pytest.fixture(autouse=True)
+    def _enable_crit_copy(self, monkeypatch):
+        """本类验证启用态；默认关闭由 TestPrayerCritDisabled 单独守卫。"""
+        monkeypatch.setattr(constants, "PRAYER_CRIT_COPY_ENABLED", True)
+
     def test_crit_uses_its_own_pool(self):
         for _ in range(10):
             msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 2, None, crit=True, streak=0)
@@ -91,6 +97,17 @@ class TestPrayerCrit:
         """渎神时即使分数落在上限，也不该走大成功文案。"""
         msg = format_prayer_trigger("Alice", "欺诈", "秩序", 2, None, crit=True)
         assert "看到了你对" in msg
+
+
+class TestPrayerCritDisabled:
+    def test_crit_copy_is_disabled_by_default(self):
+        assert constants.PRAYER_CRIT_COPY_ENABLED is False
+
+    def test_crit_falls_back_to_positive_when_disabled(self, monkeypatch):
+        monkeypatch.setattr(constants, "PRAYER_CRIT_COPY_ENABLED", False)
+        msg = format_prayer_trigger("Alice", "欺诈", "欺诈", 2, None, crit=True, streak=0)
+        assert any(line.format(god="欺诈", delta=2) in msg for line in PRAYER_MESSAGES["欺诈"]["positive"])
+        assert not any(line.format(god="欺诈", delta=2) in msg for line in PRAYER_CRIT_MESSAGES["欺诈"])
 
 
 class TestPatronText:

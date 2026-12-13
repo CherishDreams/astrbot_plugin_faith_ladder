@@ -58,6 +58,11 @@ PRAYER_SCORE_MAX = 2
 PRAYER_BLASPHEMY_SCORE_MIN = -2
 PRAYER_BLASPHEMY_SCORE_MAX = 0
 
+# 大成功文案总开关：只控制「随机值落在区间上限」时用哪套文案，
+# 不影响随机分值、实际计分、每日记录与连续天数。False 时回落普通成功文案池；
+# 改回 True 即恢复。（2026-12-13 暂时停用）
+PRAYER_CRIT_COPY_ENABLED = False
+
 # ========== 道具抽奖 ==========
 
 LOTTERY_SINGLE_COST = 160

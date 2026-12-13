@@ -512,7 +512,8 @@ def format_prayer_trigger(player_name, player_faith, prayer_faith, delta, config
     """渲染祷词触发回复。
 
     delta 仅用于展示；是否真实改分由 config 的 prayer_score_enabled 决定，关闭时追加「不影响实际分数」提示。
-    crit=True 表示随机到的分值正好是区间上限（大成功），走 crit 文案池，缺省回落 positive。
+    crit=True 表示随机到的分值正好是区间上限（大成功）；仅当 constants.PRAYER_CRIT_COPY_ENABLED
+    为 True 时才走 crit 文案池，否则回落 positive（当前常量暂时关闭）。
     streak 为连续祷词天数（含今天），≥2 天才追加提示。
     """
     import random
@@ -525,7 +526,7 @@ def format_prayer_trigger(player_name, player_faith, prayer_faith, delta, config
 
     if faith_matches:
         god_name = player_faith
-        if crit and delta > 0:
+        if constants.PRAYER_CRIT_COPY_ENABLED and crit and delta > 0:
             messages = (
                 PRAYER_CRIT_MESSAGES.get(prayer_faith)
                 or PRAYER_MESSAGES.get(prayer_faith, {}).get("positive", DEFAULT_PRAYER_POSITIVE)

@@ -334,7 +334,8 @@ DEFAULT_PRAYER_MISMATCH = [
 
 
 # ========== 大成功（暴击）文案 ==========
-# 随机分值正好落在区间上限时使用；没有这一池的信仰会回落到 positive 池。
+# 使用受 constants.PRAYER_CRIT_COPY_ENABLED 控制（当前为 False，暂时不启用）；
+# 关闭或没有这一池的信仰都会回落到 positive 池。
 PRAYER_CRIT_MESSAGES = {
     "诞育": ["【诞育】低语了一声，你身上有什么重新开始生长。觐见+{delta}", "一次完整的孕育，落在了你这里。觐见+{delta}"],
     "繁荣": ["【繁荣】把整片丰收压进了你的手心。觐见+{delta}", "你站在了繁荣的正中央。觐见+{delta}"],
