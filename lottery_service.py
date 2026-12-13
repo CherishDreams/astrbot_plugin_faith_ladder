@@ -222,7 +222,7 @@ class LotteryService:
 
     @staticmethod
     def _invest_steps(invested: int) -> int:
-        """累计投入档位；A 到 8% 封顶，即最多 4 档。"""
+        """累计投入档位；A 到 5% 封顶，即最多 4 档。"""
         return max(
             0,
             min(
@@ -233,7 +233,7 @@ class LotteryService:
 
     @staticmethod
     def _rates_for_invested(invested: int) -> Tuple[float, float, float]:
-        """返回 (A, B, C) 基础掷骰概率；空奖为余量 1%。"""
+        """返回 (A, B, C) 基础掷骰概率；余量为空奖（当前 4%）。"""
         steps = LotteryService._invest_steps(invested)
         return (
             constants.LOTTERY_A_RATE + steps * constants.LOTTERY_INVEST_RATE_STEP,
@@ -265,7 +265,7 @@ class LotteryService:
             "a_pct": int(round(a_rate * 100)),
             "b_pct": int(round(b_rate * 100)),
             "c_pct": int(round(c_rate * 100)),
-            "empty_pct": 100 - int(round(a_rate * 100)) - int(round(b_rate * 100)) - int(round(c_rate * 100)),
+            "empty_pct": int(round(constants.LOTTERY_EMPTY_RATE * 100)),
             "next_threshold": (
                 None if capped else (steps + 1) * constants.LOTTERY_INVEST_UNIT
             ),

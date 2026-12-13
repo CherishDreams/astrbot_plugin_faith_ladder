@@ -12,17 +12,32 @@ from typing import Dict, List, Optional
 from astrbot_plugin_faith_ladder import constants
 from astrbot_plugin_faith_ladder.item_utils import format_item_display
 
+
+def _pct(rate: float) -> int:
+    return int(round(rate * 100))
+
+
+def format_base_rates() -> str:
+    """初始档（累计投入 0）的基础概率文案。"""
+    return (
+        f"A {_pct(constants.LOTTERY_A_RATE)}% · "
+        f"B {_pct(constants.LOTTERY_B_RATE)}% · "
+        f"C {_pct(constants.LOTTERY_C_RATE)}% · "
+        f"空 {_pct(constants.LOTTERY_EMPTY_RATE)}%"
+    )
+
+
 LOTTERY_USAGE = (
-    "用法：道具抽奖 [十连|10|记录]\n"
+    "用法：道具抽奖 [十连|10]\n"
     "  道具抽奖        单抽（消耗 {single} 信仰点，冷却 {cooldown}s）\n"
-    "  道具抽奖 十连   十连（消耗 {ten} 信仰点，与单抽共用冷却）\n"
-    "  道具抽奖 记录   查看最近一次抽奖结果（独立冷却，默认 {record_cooldown}s）"
+    "  道具抽奖 十连   十连（消耗 {ten} 信仰点，与单抽共用冷却）"
 ).format(
     single=constants.LOTTERY_SINGLE_COST,
     ten=constants.LOTTERY_TEN_COST,
     cooldown=constants.INTERACTION_COOLDOWN_SECONDS,
-    record_cooldown=constants.PLAYER_COOLDOWN_MIN_SECONDS,
 )
+
+LOTTERY_RECORD_USAGE = "用法：道具抽奖 记录 <玩家名|@用户>（诸神）"
 
 DECOMPOSE_USAGE = (
     "用法：道具分解 <编号|道具名> [数量] [，<编号|道具名> [数量] ...]\n"
@@ -36,10 +51,10 @@ TOO_MANY_DECOMPOSE_ITEMS = "一次最多分解 {limit} 项，请分几次处理�
 GRANT_USAGE = "用法：赐予信仰点 <@用户|玩家名> <数量>（单次最多 100 万）"
 TAKE_USAGE = "用法：扣除信仰点 <@用户|玩家名> <数量>（余额不足会拒绝）"
 LOTTERY_RESET_USAGE = (
-    "此操作会把本群抽奖累计投入清零，概率回到 A 4% / B 35% / C 60% / 空 1%。\n"
+    "此操作会把本群抽奖累计投入清零，概率回到 {rates}。\n"
     "不影响玩家信仰点、储物空间、保底进度。\n"
     "确认请发送：重置抽奖概率 确认"
-)
+).format(rates=format_base_rates())
 GROUP_ONLY = "该功能仅支持群聊。"
 GROUP_RATE_BROADCAST_PREFIX = "【全群抽奖概率提升】"
 
@@ -68,10 +83,6 @@ PITY_TRIGGERED = "已触发保底"
 _OLD_DRAW_FOOTER = "道具具体效果请寻找对应神明确认。"
 _PITY_LINE_RE = re.compile(r"^保底进度\s*[：:]")
 _PITY_TRIGGER_MARK_RE = re.compile(r"[（(]\s*保底触发\s*[）)]")
-
-
-def _pct(rate: float) -> int:
-    return int(round(rate * 100))
 
 
 def format_group_rate_notice(steps: int) -> str:
@@ -121,7 +132,7 @@ def format_reset_rate_result(old_invested: int) -> str:
     old = max(0, int(old_invested or 0))
     return (
         f"已重置本群抽奖累计投入（原 {old} 点）。\n"
-        "当前基础概率：A 4% · B 35% · C 60% · 空 1%"
+        f"当前基础概率：{format_base_rates()}"
     )
 
 

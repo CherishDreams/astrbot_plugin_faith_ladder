@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 
 from astrbot_plugin_faith_ladder import constants
+from astrbot_plugin_faith_ladder import lottery_messages as lottery_messages_module
 from astrbot_plugin_faith_ladder import lottery_service as lottery_service_module
 from astrbot_plugin_faith_ladder.commands.config import ConfigMixin
 from astrbot_plugin_faith_ladder.commands.gate import GateMixin
@@ -185,16 +186,20 @@ class TestDrawCommands:
     async def test_record(self, ctx):
         db, svc, host, player, _ = ctx
         await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
-        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖 记录", message_id="m2")))
+        replies = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Alice", message_id="m2"))
+        )
         assert replies and "最近一次抽奖" in replies[0]
 
     async def test_record_has_independent_600s_cooldown(self, ctx):
         """记录独立 600s：不拦抽奖，抽奖也不解记录窗口。"""
         db, svc, host, player, _ = ctx
-        first = await _collect(host._lottery_draw_impl(_Event("道具抽奖 记录", message_id="r1")))
+        first = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Alice", message_id="r1"))
+        )
         assert first == ["暂无抽奖记录。"]
 
-        second_event = _Event("道具抽奖 记录", message_id="r2")
+        second_event = _Event("道具抽奖 记录 Alice", message_id="r2")
         second = await _collect(host._lottery_draw_impl(second_event))
         assert second and "抽奖记录冷却中" in second[0]
         assert second_event.stopped is True
@@ -202,6 +207,100 @@ class TestDrawCommands:
         # 记录窗口不挡抽奖
         draw = await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
         assert draw and "单抽" in draw[0]
+
+    async def test_record_requires_target_without_consuming_cooldown(self, ctx):
+        """诸神不带目标只回用法，不占 600s 窗口。"""
+        db, svc, host, player, _ = ctx
+        replies = await _collect(host._lottery_draw_impl(_Event("道具抽奖 记录")))
+        assert replies == [lottery_messages_module.LOTTERY_RECORD_USAGE]
+        assert host.cooldown_manager.check_cooldown("100:lottery_record", 60) is True
+
+    async def test_record_non_god_denied_without_consuming_cooldown(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.is_god = False
+        replies = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Alice"))
+        )
+        assert replies and "唯诸神" in replies[0]
+        assert host.cooldown_manager.check_cooldown("100:lottery_record", 60) is True
+
+    async def test_record_feature_off_non_god_silent(self, ctx):
+        db, svc, host, player, _ = ctx
+        host.is_god = False
+        host.config = {"feature_lottery_enabled": False}
+        event = _Event("道具抽奖 记录 Alice")
+        replies = await _collect(host._lottery_draw_impl(event))
+        assert replies == []
+        assert event.stopped is True
+        assert host.cooldown_manager.check_cooldown("100:lottery_record", 60) is True
+
+    async def test_record_feature_off_god_still_works(self, ctx):
+        """功能关闭时诸神记录仍可用（与抽奖列表/重置概率同口径）。"""
+        db, svc, host, player, _ = ctx
+        host.config = {"feature_lottery_enabled": False}
+        replies = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Alice"))
+        )
+        assert replies == ["暂无抽奖记录。"]
+
+    async def test_record_god_needs_no_player_record_or_binding(self, ctx):
+        """诸神本人没有玩家记录/未绑定 QQ 也能查别人。"""
+        db, svc, host, player, _ = ctx
+        host.player = None
+        replies = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Alice"))
+        )
+        assert replies == ["暂无抽奖记录。"]
+        assert all("绑定 QQ" not in r for r in replies)
+
+    async def test_record_target_without_draws_is_empty(self, ctx):
+        db, svc, host, player, _ = ctx
+        await _collect(host._lottery_draw_impl(_Event("道具抽奖", message_id="m1")))
+        replies = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Bob", message_id="m2"))
+        )
+        assert replies == ["暂无抽奖记录。"]
+
+    async def test_record_unknown_target_without_consuming_cooldown(self, ctx):
+        db, svc, host, player, _ = ctx
+        replies = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 不存在"))
+        )
+        assert replies and "未寻找到" in replies[0]
+        assert host.cooldown_manager.check_cooldown("100:lottery_record", 60) is True
+
+    async def test_record_by_at(self, ctx):
+        """@ 目标先认 QQ 绑定：@222（Bob）查到 Bob 自己的记录。"""
+        db, svc, host, player, _ = ctx
+        await db.update_faith_points("g1", "u2", 10000, "test", "seed")
+        host.player = await db.get_player("g1", "u2")
+        draw = await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖", message_id="m1"))
+        )
+        assert draw
+
+        event = _Event("道具抽奖 记录", message_id="m2")
+        event.at_user_id = "222"
+        replies = await _collect(host._lottery_draw_impl(event))
+        assert replies and "最近一次抽奖" in replies[0]
+
+    async def test_record_by_unknown_at_is_not_found(self, ctx):
+        db, svc, host, player, _ = ctx
+        event = _Event("道具抽奖 记录", message_id="m1")
+        event.at_user_id = "999"
+        replies = await _collect(host._lottery_draw_impl(event))
+        assert replies and "未寻找到" in replies[0]
+        assert "@999" in replies[0]
+
+    async def test_record_cooldown_is_per_sender_not_target(self, ctx):
+        """冷却按发送者：101 的记录查询不受 100 刚查过的影响。"""
+        db, svc, host, player, _ = ctx
+        await _collect(
+            host._lottery_draw_impl(_Event("道具抽奖 记录 Alice", message_id="r1"))
+        )
+        other = _Event("道具抽奖 记录 Alice", message_id="r2", sender="101")
+        replies = await _collect(host._lottery_draw_impl(other))
+        assert replies == ["暂无抽奖记录。"]
 
     async def test_missing_message_id_still_draws(self, ctx):
         db, svc, host, player, _ = ctx
@@ -226,7 +325,7 @@ class TestDrawCommands:
     ):
         db, svc, host, player, _ = ctx
         await db.add_lottery_group_invested("g1", 9_900)
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.015))
 
         first = await _collect(
             host._lottery_draw_impl(_Event("道具抽奖", message_id="m1"))
@@ -236,9 +335,9 @@ class TestDrawCommands:
         assert first[1].startswith("【全群抽奖概率提升】")
         assert await db.get_lottery_group_invested("g1") == 10_060
 
-        # 本次 0.045 在旧档是 B；清冷却后下一抽在新档是 A。
+        # 本次 0.015 在旧档是 B；清冷却后下一抽在新档是 A。
         host.cooldown_manager.clear_all()
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.015))
         second = await _collect(
             host._lottery_draw_impl(_Event("道具抽奖", message_id="m2"))
         )
@@ -250,7 +349,7 @@ class TestDrawCommands:
     async def test_crossing_at_cap_broadcasts_once(self, ctx, monkeypatch):
         db, svc, host, player, _ = ctx
         await db.add_lottery_group_invested("g1", 39_900)
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.075))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
 
         first = await _collect(
             host._lottery_draw_impl(_Event("道具抽奖", message_id="m1"))
@@ -258,14 +357,14 @@ class TestDrawCommands:
         assert len(first) == 2
         assert "达到 40000 点" in first[0]
         assert "已封顶" in first[0]
-        assert "A 级基础概率提升至 8%" in first[0]
-        assert "C 级降至 56%" in first[0]
+        assert "A 级基础概率提升至 5%" in first[0]
+        assert "C 级降至 66%" in first[0]
         assert await db.get_lottery_group_invested("g1") == 40_060
 
     async def test_crossing_replay_does_not_rebroadcast(self, ctx, monkeypatch):
         db, svc, host, player, _ = ctx
         await db.add_lottery_group_invested("g1", 9_900)
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.045))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom(0.015))
 
         first = await _collect(
             host._lottery_draw_impl(_Event("道具抽奖", message_id="same"))
@@ -357,7 +456,7 @@ class TestListCommands:
         await _collect(host._lottery_list_impl(_Event("抽奖列表")))
         text = host.forwarded[0][2]
         assert "全群累计投入：12500 点（下一档 20000）" in text
-        assert "当前基础概率：A 5% · B 35% · C 59% · 空 1%" in text
+        assert "当前基础概率：A 2% · B 25% · C 69% · 空 4%" in text
 
     async def test_list_shows_capped_rates(self, ctx):
         db, svc, host, player, _ = ctx
@@ -365,7 +464,7 @@ class TestListCommands:
         await _collect(host._lottery_list_impl(_Event("抽奖列表")))
         text = host.forwarded[0][2]
         assert "全群累计投入：40000 点（已封顶）" in text
-        assert "当前基础概率：A 8% · B 35% · C 56% · 空 1%" in text
+        assert "当前基础概率：A 5% · B 25% · C 66% · 空 4%" in text
 
 
 @pytest.mark.asyncio
@@ -508,7 +607,7 @@ class TestResetRateCommand:
             host._reset_lottery_rate_impl(_Event("重置抽奖概率 确认"))
         )
         assert replies and "原 12500 点" in replies[0]
-        assert "当前基础概率：A 4% · B 35% · C 60% · 空 1%" in replies[0]
+        assert "当前基础概率：A 1% · B 25% · C 70% · 空 4%" in replies[0]
         assert await db.get_lottery_group_invested("g1") == 0
         player_after = await db.get_player("g1", "u1")
         assert player_after.lottery_pity == 5

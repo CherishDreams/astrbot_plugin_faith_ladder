@@ -201,11 +201,12 @@ class TestHelpHidesDisabledFeatures:
             assert line in text, f"{line} 是诸神指令，不受 feature_inventory_enabled 影响"
 
     def test_lottery_section_keeps_admin_lines(self):
-        """关闭抽奖只隐藏玩家行；诸神列表/重置/发点入口必须留着。"""
+        """关闭抽奖只隐藏玩家行；诸神记录/列表/重置/发点入口必须留着。"""
         text = self._help(feature_lottery_enabled=False)
         assert "[道具抽奖]" in text
         assert "道具抽奖 -" not in text
         assert "道具分解" not in text
+        assert "道具抽奖 记录 <玩家名|@用户>" in text
         assert "抽奖列表" in text
         assert "重置抽奖概率" in text
         assert "赐予信仰点" in text
@@ -242,6 +243,7 @@ class TestPlayerHelpFeatureToggles:
         text = self._help(feature_lottery_enabled=False)
         assert "[道具抽奖]" not in text
         assert "道具分解" not in text
+        assert "道具抽奖 记录" not in text
 
     def test_gift_off_hides_section(self):
         assert "[赠送道具]" not in self._help(feature_gift_enabled=False)

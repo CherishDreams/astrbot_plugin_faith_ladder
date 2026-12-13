@@ -270,8 +270,15 @@ class TestFormatHelpPlayerView:
 
     def test_two_cooldown_tiers_are_displayed(self):
         text = format_help({}, is_god=False)
-        assert "冷却 600s" in text, "查询/信仰注册/帮助/记录应显示 600 档"
+        assert "冷却 600s" in text, "查询/信仰注册/帮助应显示 600 档"
         assert "冷却 120s" in text, "赠送/祈愿/抽奖/分解应显示 120 档"
+
+    def test_record_is_god_only(self):
+        """记录是诸神指令：玩家帮助不出现，诸神帮助带目标参数与冷却。"""
+        player_text = format_help({}, is_god=False)
+        assert "道具抽奖 记录" not in player_text
+        god_text = format_help({}, is_god=True)
+        assert "道具抽奖 记录 <玩家名|@用户>" in god_text
 
     def test_god_view_is_still_full(self):
         text = format_help({}, is_god=True)

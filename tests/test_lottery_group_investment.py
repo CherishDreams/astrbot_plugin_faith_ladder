@@ -72,39 +72,55 @@ class TestInvestmentRates:
     @pytest.mark.parametrize(
         "invested,a_pct,c_pct",
         [
-            (0, 4, 60), (10_000, 5, 59), (20_000, 6, 58),
-            (30_000, 7, 57), (40_000, 8, 56), (99_999, 8, 56),
+            (0, 1, 70), (10_000, 2, 69), (20_000, 3, 68),
+            (30_000, 4, 67), (40_000, 5, 66), (99_999, 5, 66),
         ],
     )
     def test_rates(self, invested, a_pct, c_pct):
         a_rate, b_rate, c_rate = LotteryService._rates_for_invested(invested)
         assert round(a_rate * 100) == a_pct
-        assert round(b_rate * 100) == 35
+        assert round(b_rate * 100) == 25
         assert round(c_rate * 100) == c_pct
-        assert round((a_rate + b_rate + c_rate) * 100) == 99
+        assert round((a_rate + b_rate + c_rate) * 100) == 96
+
+    def test_base_rates_and_derived_bounds(self):
+        assert round(constants.LOTTERY_A_RATE * 100) == 1
+        assert round(constants.LOTTERY_B_RATE * 100) == 25
+        assert round(constants.LOTTERY_C_RATE * 100) == 70
+        assert round(constants.LOTTERY_EMPTY_RATE * 100) == 4
+        assert round(
+            (constants.LOTTERY_A_RATE + constants.LOTTERY_B_RATE
+             + constants.LOTTERY_C_RATE + constants.LOTTERY_EMPTY_RATE) * 100
+        ) == 100
+        assert round(constants.LOTTERY_A_RATE_MAX * 100) == 5
+        assert round(constants.LOTTERY_C_RATE_MIN * 100) == 66
 
     def test_roll_boundaries_at_second_step(self, monkeypatch):
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.049999]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.019999]))
         assert LotteryService._roll_grade(10_000) == "A"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.05]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.02]))
         assert LotteryService._roll_grade(10_000) == "B"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.399999]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.269999]))
         assert LotteryService._roll_grade(10_000) == "B"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.40]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.27]))
         assert LotteryService._roll_grade(10_000) == "C"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.99]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.959999]))
+        assert LotteryService._roll_grade(10_000) == "C"
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.960001]))
         assert LotteryService._roll_grade(10_000) is None
 
     def test_roll_boundaries_at_cap(self, monkeypatch):
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.079999]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.049999]))
         assert LotteryService._roll_grade(40_000) == "A"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.08]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.05]))
         assert LotteryService._roll_grade(40_000) == "B"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.429999]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.299999]))
         assert LotteryService._roll_grade(40_000) == "B"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.43]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.30]))
         assert LotteryService._roll_grade(40_000) == "C"
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.99]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.959999]))
+        assert LotteryService._roll_grade(40_000) == "C"
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.960001]))
         assert LotteryService._roll_grade(40_000) is None
 
     def test_empty_rate_seeded_at_base_and_cap(self, monkeypatch):
@@ -120,7 +136,7 @@ class TestInvestmentRates:
                 1 for _ in range(rolls)
                 if LotteryService._roll_grade(invested) is None
             )
-            assert abs(empty / rolls - 0.01) < 0.002
+            assert abs(empty / rolls - 0.04) < 0.004
 
 
 @pytest.mark.asyncio
@@ -183,27 +199,27 @@ class TestGroupInvestment:
     async def test_crossing_uses_old_rate_and_next_uses_new(self, ctx, monkeypatch):
         db, svc, _ = ctx
         await db.add_lottery_group_invested("g1", 9_900)
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.045]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.015]))
         first = await svc.draw("g1", "u1", "Alice", 1, request_id="c1")
         assert first.rate_crossed is True
         assert "全群累计投入达到 10000 点" in first.reply
         assert await db.get_lottery_group_invested("g1") == 10_060
         assert first.draws[0].grade == "B", "跨档当次仍用旧档"
 
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.045]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.015]))
         second = await svc.draw("g1", "u1", "Alice", 1, request_id="c2")
         assert second.rate_crossed is False
-        assert second.draws[0].grade == "A", "下一次才用 5% 档"
+        assert second.draws[0].grade == "A", "下一次才用 2% 档"
 
     async def test_cap_notice(self, ctx, monkeypatch):
         db, svc, _ = ctx
         await db.add_lottery_group_invested("g1", 39_900)
-        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.075]))
+        monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([0.045]))
         out = await svc.draw("g1", "u1", "Alice", 1, request_id="cap")
         assert out.rate_crossed is True
         assert "达到 40000 点" in out.reply
-        assert "A 级基础概率提升至 8%" in out.reply
-        assert "C 级降至 56%" in out.reply
+        assert "A 级基础概率提升至 5%" in out.reply
+        assert "C 级降至 66%" in out.reply
         assert "已封顶" in out.reply
         assert await db.get_lottery_group_invested("g1") == 40_060
 
@@ -212,7 +228,8 @@ class TestGroupInvestment:
         await db.add_lottery_group_invested("g1", 12_500)
         info = await svc.rate_status("g1")
         assert info["invested"] == 12_500
-        assert info["a_pct"] == 5 and info["c_pct"] == 59
+        assert info["a_pct"] == 2 and info["c_pct"] == 69
+        assert info["empty_pct"] == 4
         assert info["next_threshold"] == 20_000
         assert info["capped"] is False
 

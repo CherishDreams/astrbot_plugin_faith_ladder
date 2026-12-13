@@ -74,6 +74,17 @@ class LotteryCommandsMixin:
     # ── 道具抽奖 ──
 
     async def _lottery_draw_impl(self, event: "AstrMessageEvent"):
+        # 参数必须先于闸门/绑定检查解析：「记录」是诸神指令，不受
+        # feature_lottery_enabled 影响，也不能被发送者的 QQ 绑定挡住
+        # （诸神自己不需要有玩家记录）。
+        args = self._lottery_args(event, "道具抽奖", "抽奖", "lottery")
+        parts = args.split(None, 1)
+        if parts and parts[0] == "记录":
+            record_target = parts[1] if len(parts) > 1 else ""
+            async for result in self._lottery_record_impl(event, record_target):
+                yield result
+            return
+
         blocked, gate_msg = await self._gate(event, "lottery")
         if blocked:
             if gate_msg:
@@ -86,32 +97,6 @@ class LotteryCommandsMixin:
         player = await self._resolve_self_player(event)
         if not player:
             yield event.plain_result(self._lottery_unbound())
-            return
-
-        args = self._lottery_args(event, "道具抽奖", "抽奖", "lottery")
-        if args == "记录":
-            blocked, cd_msg = self._player_cooldown_block(
-                event, "lottery_record", LOTTERY_RECORD_COOLDOWN_MSG
-            )
-            if blocked:
-                if cd_msg:
-                    yield event.plain_result(cd_msg)
-                self._stop_event_quietly(event)
-                return
-            self._player_cooldown_start(event, "lottery_record")
-            try:
-                rows = await self.lottery_service.recent_draws(
-                    group_id, player.player_id, 1
-                )
-            except Exception:
-                self._player_cooldown_clear(event, "lottery_record")
-                logger.exception("[Lottery] 读取抽奖记录失败")
-                yield event.plain_result("读取抽奖记录失败，请稍后再试。")
-                return
-            if not rows:
-                yield event.plain_result(messages.RECORD_EMPTY)
-            else:
-                yield event.plain_result(messages.format_record(rows[0]))
             return
 
         count = 1
@@ -170,6 +155,89 @@ class LotteryCommandsMixin:
             yield event.plain_result(
                 messages.format_rate_broadcast(outcome.rate_notice)
             )
+
+    async def _lottery_record_impl(
+        self, event: "AstrMessageEvent", record_target: str
+    ):
+        """「道具抽奖 记录 <玩家名|@用户>」：诸神查看指定玩家的最近一次抽奖。
+
+        与抽奖/分解不同：诸神不需要自己有玩家记录，也不需要绑定 QQ，因此这里
+        不走 `_resolve_self_player`；冷却仍按发送者计，与抽奖/分解窗口独立。
+        """
+        blocked, gate_msg = await self._gate(event, None)
+        if blocked:
+            if gate_msg:
+                yield event.plain_result(gate_msg)
+            return
+        if not await self._check_perm(event):
+            # 功能关闭时非诸神保持静默；开启时才回权限提示（与列表/重置一致）。
+            if not self._cfg("feature_lottery_enabled"):
+                self._stop_event_quietly(event)
+                return
+            yield event.plain_result(PERMISSION_DENIED["god_only"])
+            return
+        group_id = self._lottery_group_id(event)
+        if not group_id:
+            yield event.plain_result(messages.GROUP_ONLY)
+            return
+
+        # 目标解析成功前不占冷却：用法写错或目标不存在不该烧掉 600 秒。
+        target, error = await self._resolve_record_target(
+            event, group_id, record_target
+        )
+        if error:
+            yield event.plain_result(error)
+            return
+
+        blocked, cd_msg = self._player_cooldown_block(
+            event, "lottery_record", LOTTERY_RECORD_COOLDOWN_MSG
+        )
+        if blocked:
+            if cd_msg:
+                yield event.plain_result(cd_msg)
+            self._stop_event_quietly(event)
+            return
+        self._player_cooldown_start(event, "lottery_record")
+        try:
+            rows = await self.lottery_service.recent_draws(
+                group_id, target.player_id, 1
+            )
+        except Exception:
+            self._player_cooldown_clear(event, "lottery_record")
+            logger.exception("[Lottery] 读取抽奖记录失败")
+            yield event.plain_result("读取抽奖记录失败，请稍后再试。")
+            return
+        if not rows:
+            yield event.plain_result(messages.RECORD_EMPTY)
+        else:
+            yield event.plain_result(messages.format_record(rows[0]))
+
+    async def _resolve_record_target(
+        self, event: "AstrMessageEvent", group_id: str, record_target: str
+    ):
+        """解析记录的目标玩家：@ 优先，其次第一个玩家名。返回 (player, error)。"""
+        at_id = await self._get_at_user_id(event)
+        if at_id:
+            # 先认 QQ 绑定（最强），再按群名片兜底——与「赐予信仰点」一致。
+            target = await self.db_manager.get_player_by_qq(group_id, at_id)
+            if not target:
+                target, err = await self._resolve_player_by_at(
+                    group_id, at_id, event
+                )
+                if err:
+                    return None, err
+            if not target:
+                return None, messages.NOT_FOUND_PLAYER.format(name=f"@{at_id}")
+            return target, None
+
+        words = record_target.split()
+        if not words:
+            return None, messages.LOTTERY_RECORD_USAGE
+        name = words[0]
+        target = await self.db_manager.get_player_by_name(group_id, name)
+        if not target:
+            return None, messages.NOT_FOUND_PLAYER.format(name=name)
+        return target, None
 
     @staticmethod
     def _lottery_cooldown_msg() -> str:

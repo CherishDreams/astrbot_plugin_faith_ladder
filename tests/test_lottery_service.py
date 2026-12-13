@@ -66,8 +66,8 @@ class TestGradeBoundaries:
     @pytest.mark.parametrize(
         "roll,expected",
         [
-            (0.0, "A"), (0.039999, "A"), (0.04, "B"), (0.389999, "B"),
-            (0.39, "C"), (0.989999, "C"), (0.99, None), (0.999999, None),
+            (0.0, "A"), (0.009999, "A"), (0.01, "B"), (0.259999, "B"),
+            (0.26, "C"), (0.959999, "C"), (0.960001, None), (0.999999, None),
         ],
     )
     def test_grade_boundaries(self, monkeypatch, roll, expected):
@@ -75,14 +75,14 @@ class TestGradeBoundaries:
         assert LotteryService._roll_grade() == expected
 
     def test_empty_reward_rate_seeded(self, monkeypatch):
-        """固定种子 10 万次掷骰，空奖比例应稳定在 1% 附近（±0.2%）。"""
+        """固定种子 10 万次掷骰，空奖比例应稳定在 4% 附近（±0.4%）。"""
         rng = random.Random(20261212)
         monkeypatch.setattr(
             lottery_service_module, "random", SimpleNamespace(random=rng.random)
         )
         rolls = 100_000
         empty = sum(1 for _ in range(rolls) if LotteryService._roll_grade() is None)
-        assert abs(empty / rolls - 0.01) < 0.002
+        assert abs(empty / rolls - 0.04) < 0.004
 
 
 @pytest.mark.asyncio
@@ -109,8 +109,8 @@ class TestDraw:
         assert len(items) == 1 and items[0]["grade"] == "C"
 
     @pytest.mark.parametrize("roll", [0.99, 0.995, 0.999999])
-    async def test_one_percent_empty_reward_explicit(self, ctx, monkeypatch, roll):
-        """1% 空奖：扣点、计入保底、回复与 payload 都不含保底进度。"""
+    async def test_four_percent_empty_reward_explicit(self, ctx, monkeypatch, roll):
+        """4% 空奖：扣点、计入保底、回复与 payload 都不含保底进度。"""
         db, svc, _ = ctx
         monkeypatch.setattr(lottery_service_module, "random", _FakeRandom([roll]))
         out = await svc.draw("g1", "u1", "Alice", 1, request_id="m1")

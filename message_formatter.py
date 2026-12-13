@@ -130,9 +130,10 @@ def format_player_card(
         f"═══ 玩家档案 ═══",
         f"姓名: {player.player_name}{oathbreaker_str}",        f"职业: {class_str}",
         f"{faith_line}",
+        f"信仰点: {player.faith_points}",
         f"登神之路: {player.ladder_score}（{ladder_rank_str}）",
         f"觐见之梯:  {player.pilgrimage_score}（{pilgrimage_rank_str}）",
-        f"信仰点: {player.faith_points}",
+       
     ]
 
     # 状态显示
@@ -250,13 +251,14 @@ def format_help(config: dict, *, is_god: bool = True) -> str:
         lottery_lines += (
             f"{cmd_lottery} - 单抽（{constants.LOTTERY_SINGLE_COST} 信仰点；冷却 {interaction_cd}s）\n"
             f"{cmd_lottery} 十连 - 十连抽（{constants.LOTTERY_TEN_COST} 信仰点）\n"
-            f"{cmd_lottery} 记录 - 查看最近一次抽奖结果（独立冷却 {player_cd}s）\n"
             f"{cmd_lottery_decompose} <编号|道具名> [数量] [，<编号|道具名> [数量] ...] - 分解为信仰点"
             f"（A{constants.DECOMPOSE_VALUES['A']}/B{constants.DECOMPOSE_VALUES['B']}/C{constants.DECOMPOSE_VALUES['C']}；"
             f"冷却 {interaction_cd}s；多个用逗号分隔）\n"
         )
     if is_god:
         lottery_lines += (
+            f"{cmd_lottery} 记录 <玩家名|@用户> - 查看指定玩家最近一次抽奖"
+            f"（诸神；独立冷却 {player_cd}s）\n"
             f"{cmd_lottery_list} - 按 A→C 查看道具库与本群累计/基础概率"
             f"（诸神；同群冷却 {constants.LOTTERY_LIST_COOLDOWN_SECONDS}s）\n"
             f"{cmd_lottery_reset} 确认 - 重置本群抽奖累计投入（诸神）\n"
