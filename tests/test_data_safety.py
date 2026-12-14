@@ -125,6 +125,8 @@ async def seed_gift(db):
 async def test_settle_once_and_stale_claim(db_manager):
     db = db_manager
     gifts, gid = await seed_gift(db)
+    for pid in ['101', '102']:
+        assert not await db.delete_player('100', pid)
     assert (await db.rename_player_by_name('100', 'A', 'New'))[0]
     assert (await db.get_pending_gift('100', '102'))['sender_name'] == 'New'
     results = await asyncio.gather(*(
@@ -157,6 +159,26 @@ async def test_settlement_failure_retry(db_manager, failure, monkeypatch):
     assert not await db.count_gift_accepts_today('100', '102')
     assert (await gifts.settle('100', '102', gid, 'accept'))[0] == 'accept'
     assert (await db.get_player('100', '101')).faith_points == 90
+
+
+async def test_delete_leader_then_group(db_manager):
+    db = db_manager
+    await register(db, 'A', '101')
+    await register(db, 'B', '102')
+    await db.upsert_player('200', '101', 'A')
+    await db.add_to_whitelist('user', '101', 'admin')
+    slot = '2030-01-01'
+    team, _ = await db.create_wish_team('100', 'Team', 3, '101', 'A', slot, '2029-12-29', 3)
+    await db.join_wish_team(team, '100', '102', 'B', 2, 3, 3)
+    await db.add_slot_bonus('100', slot, 1, 5)
+    assert (await db.rename_player_by_name('100', 'A', 'New'))[0]
+    assert (await db.get_player_active_wish_team('100', '101'))['leader_name'] == 'New'
+    assert await db.delete_player('100', '101')
+    assert (await db.get_player_active_wish_team('100', '102'))['leader_id'] == '102'
+    assert await db.delete_all_players('100') == 1
+    assert not await db.get_player_active_wish_team('100', '102')
+    assert not await db.get_slot_bonus('100', slot)
+    assert await db.get_player('200', '101') and await db.is_whitelisted('101')
 
 
 async def test_cancel_and_commit_failure(db_manager, monkeypatch):

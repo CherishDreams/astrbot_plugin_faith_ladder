@@ -1352,63 +1352,36 @@ class DatabaseManager:
         await self.commit()
         return await self.get_player(group_id, player_id)
 
-    async def delete_player(self, group_id: str, player_id: str) -> bool:
-        """Delete a player and everything attached to them. Returns True if deleted.
+    async def has_pending_gifts(self, group_id: str, player_id: str) -> bool:
+        async with self._db.execute(
+            'SELECT 1 FROM pending_gifts WHERE group_id=? AND (sender_id=? OR receiver_id=?) LIMIT 1',
+            (group_id, player_id, player_id),
+        ) as cur:
+            return await cur.fetchone() is not None
 
-        除玩家本体外还要清掉依赖玩家 ID 的附属数据：道具、状态、积分历史，以及
-        pending_gifts / prayer_daily_hits / gift_daily_accepts。后三张表若残留，
-        同名玩家重新录入后会继承旧的待领取赠送、当日祷词记录与接受配额。
-        """
-        cursor = await self._db.execute(
-            "DELETE FROM players WHERE player_id = ? AND group_id = ?",
-            (player_id, group_id)
-        )
-        await self._db.execute(
-            "DELETE FROM score_history WHERE player_id = ? AND group_id = ?",
-            (player_id, group_id)
-        )
-        # Clean up player items
-        await self._db.execute(
-            "DELETE FROM player_items WHERE player_id = ? AND group_id = ?",
-            (player_id, group_id)
-        )
-        # Clean up player statuses
-        await self._db.execute(
-            "DELETE FROM player_statuses WHERE player_id = ? AND group_id = ?",
-            (player_id, group_id)
-        )
-        # 待处理赠送：作为接收方（该笔已无意义）或作为发送方（退款会打到已删除的玩家）都要清
-        await self._db.execute(
-            "DELETE FROM pending_gifts WHERE group_id = ? AND (receiver_id = ? OR sender_id = ?)",
-            (group_id, player_id, player_id)
-        )
-        # Clean up daily-state records
-        await self._db.execute(
-            "DELETE FROM prayer_daily_hits WHERE group_id = ? AND player_id = ?",
-            (group_id, player_id)
-        )
-        await self._db.execute(
-            "DELETE FROM gift_daily_accepts WHERE group_id = ? AND receiver_id = ?",
-            (group_id, player_id)
-        )
-        await self._db.execute(
-            "DELETE FROM economy_ops WHERE group_id = ? AND player_id = ?",
-            (group_id, player_id)
-        )
-        await self._db.commit()
-        return cursor.rowcount > 0
+    async def delete_player(self, group_id: str, player_id: str) -> bool:
+        async with self.transaction():
+            if self.identity_blocked(group_id) or not await self.get_player(group_id, player_id):
+                return False
+            if await self.has_pending_gifts(group_id, player_id):
+                return False
+            while team := await self._wish_active_team_for_player(group_id, player_id):
+                await self._wish_remove_member_core(team['team_id'], group_id, player_id)
+            # 旧队伍仍用于历史和名额统计；解绑其引用，防止复用 QQ 时继承历史。
+            archived = 'deleted:' + secrets.token_hex(16)
+            for table, column in (('wish_teams', 'leader_id'), ('wish_team_members', 'player_id')):
+                await self._db.execute(f'UPDATE {table} SET {column}=? WHERE group_id=? AND {column}=?',
+                                       (archived, group_id, player_id))
+            for table in ('score_history', 'player_items', 'player_statuses', 'prayer_daily_hits',
+                          'gift_daily_accepts', 'economy_ops', 'players'):
+                column = 'receiver_id' if table == 'gift_daily_accepts' else 'player_id'
+                await self._db.execute(f'DELETE FROM {table} WHERE group_id=? AND {column}=?',
+                                       (group_id, player_id))
+            return True
 
     async def delete_player_by_name(self, group_id: str, player_name: str) -> bool:
-        """Delete a player by name. Returns True if deleted."""
-        # Single connection: look up then delete atomically
-        async with self._db.execute(
-            "SELECT player_id FROM players WHERE group_id = ? AND player_name = ?",
-            (group_id, player_name)
-        ) as cursor:
-            row = await cursor.fetchone()
-        if not row:
-            return False
-        return await self.delete_player(group_id, row[0])
+        player = await self.get_player_by_name(group_id, player_name)
+        return bool(player and await self.delete_player(group_id, player.player_id))
 
     async def rename_player_by_name(self, group_id: str, old_name: str, new_name: str) -> tuple[bool, str]:
         async with self.transaction():
@@ -1443,44 +1416,14 @@ class DatabaseManager:
         return cursor.rowcount
 
     async def delete_all_players(self, group_id: str) -> int:
-        """Delete all players and their attached data in a group. Returns number of players deleted.
-
-        与 delete_player 对应：同样要清掉 pending_gifts / prayer_daily_hits /
-        gift_daily_accepts，否则清空之后再录入同名玩家会继承旧状态。
-        """
-        cursor = await self._db.execute(
-            "DELETE FROM players WHERE group_id = ?", (group_id,)
-        )
-        await self._db.execute(
-            "DELETE FROM score_history WHERE group_id = ?", (group_id,)
-        )
-        # Clean up all items in the group
-        await self._db.execute(
-            "DELETE FROM player_items WHERE group_id = ?", (group_id,)
-        )
-        # Clean up all statuses in the group
-        await self._db.execute(
-            "DELETE FROM player_statuses WHERE group_id = ?", (group_id,)
-        )
-        # Clean up all daily-state / pending-gift rows of the group
-        await self._db.execute(
-            "DELETE FROM pending_gifts WHERE group_id = ?", (group_id,)
-        )
-        await self._db.execute(
-            "DELETE FROM prayer_daily_hits WHERE group_id = ?", (group_id,)
-        )
-        await self._db.execute(
-            "DELETE FROM gift_daily_accepts WHERE group_id = ?", (group_id,)
-        )
-        await self._db.execute(
-            "DELETE FROM economy_ops WHERE group_id = ?", (group_id,)
-        )
-        # 群级抽奖累计不属于单个玩家；「清空本群」一并归零（明确约定）。
-        await self._db.execute(
-            "DELETE FROM lottery_group_stats WHERE group_id = ?", (group_id,)
-        )
-        await self._db.commit()
-        return cursor.rowcount
+        """整群清空不同于删号或单独清空祈愿；不触碰全局白名单。"""
+        async with self.transaction():
+            for table in ('wish_team_members', 'wish_teams', 'wish_slot_bonus', 'pending_gifts',
+                          'score_history', 'player_items', 'player_statuses', 'prayer_daily_hits',
+                          'gift_daily_accepts', 'economy_ops', 'lottery_group_stats'):
+                await self._db.execute(f'DELETE FROM {table} WHERE group_id=?', (group_id,))
+            cursor = await self._db.execute('DELETE FROM players WHERE group_id=?', (group_id,))
+            return cursor.rowcount
 
     # --- Global whitelist operations ---
 
