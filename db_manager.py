@@ -2331,16 +2331,16 @@ class DatabaseManager:
 
     # ── Prayer Daily Hits ──
 
-    async def has_prayer_hit_today(self, group_id: str, player_id: str) -> bool:
+    async def has_prayer_hit_today(self, group_id: str, player_id: str, *, day=None) -> bool:
         """检查玩家今日是否已触发过祷词。"""
-        today = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+        today = day or datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
         async with self._db.execute(
             "SELECT 1 FROM prayer_daily_hits WHERE group_id=? AND player_id=? AND hit_date=?",
             (group_id, player_id, today)
         ) as cursor:
             return await cursor.fetchone() is not None
 
-    async def get_prayer_streak(self, group_id: str, player_id: str, max_days: int = 400) -> int:
+    async def get_prayer_streak(self, group_id: str, player_id: str, max_days: int = 400, *, today=None) -> int:
         """连续祷词天数（含今天）。
 
         按北京日期字符串逐日回溯，不做时区换算——写入端用的是同一个字符串格式，
@@ -2360,15 +2360,15 @@ class DatabaseManager:
             return 0
 
         streak = 0
-        day = datetime.now(BEIJING_TZ).date()
+        day = today or datetime.now(BEIJING_TZ).date()
         while day.strftime("%Y-%m-%d") in dates:
             streak += 1
             day -= timedelta(days=1)
         return streak
 
-    async def record_prayer_hit(self, group_id: str, player_id: str, delta: int) -> bool:
+    async def record_prayer_hit(self, group_id: str, player_id: str, delta: int, *, day=None) -> bool:
         """记录祷词触发。唯一约束防并发重复。返回 True 表示成功记录。"""
-        today = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+        today = day or datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
         try:
             await self._db.execute(
                 "INSERT INTO prayer_daily_hits (group_id, player_id, hit_date, delta) VALUES (?, ?, ?, ?)",
