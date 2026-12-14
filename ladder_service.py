@@ -857,39 +857,39 @@ class LadderService:
         返回 (成功, 消息, 因储物空间已满而未放入的道具展示串)。
         满了只拦「新增一种」：已持有的同种道具照常叠加（见 add_item_capped）。
         """
-        player = await self.db.get_player_by_name(group_id, player_name)
-        if not player:
-            return False, PLAYER_NOT_FOUND.format(name=player_name), []
-        if any(quantity <= 0 for _, quantity in items):
-            return False, "数量必须为正整数", []
-        # 形如「(B)」的输入会解析出空基础名，落库后是一个没有名字的道具
-        if any(not (parse_item_full_name(raw)[0] or "").strip() for raw, _ in items):
-            return False, "道具名不能为空", []
-        capacity = self.inventory_capacity()
-        details = []
-        rejected = []
-        for raw_name, quantity in items:
-            base_name, grade = parse_item_full_name(raw_name)
-            added = await self.db.add_item_capped(
-                group_id, player.player_id, base_name, quantity,
-                capacity=capacity, grade=grade,
-            )
-            if added:
-                details.append(format_item_display(base_name, grade, quantity))
-            else:
-                rejected.append(format_item_display(base_name, grade, quantity))
-        await self.db.commit()
+        async with self.db.transaction():
+            player = await self.db.get_player_by_name(group_id, player_name)
+            if not player:
+                return False, PLAYER_NOT_FOUND.format(name=player_name), []
+            if any(quantity <= 0 for _, quantity in items):
+                return False, "数量必须为正整数", []
+            # 形如「(B)」的输入会解析出空基础名，落库后是一个没有名字的道具
+            if any(not (parse_item_full_name(raw)[0] or "").strip() for raw, _ in items):
+                return False, "道具名不能为空", []
+            capacity = self.inventory_capacity()
+            details = []
+            rejected = []
+            for raw_name, quantity in items:
+                base_name, grade = parse_item_full_name(raw_name)
+                added = await self.db.add_item_capped(
+                    group_id, player.player_id, base_name, quantity,
+                    capacity=capacity, grade=grade,
+                )
+                if added:
+                    details.append(format_item_display(base_name, grade, quantity))
+                else:
+                    rejected.append(format_item_display(base_name, grade, quantity))
 
-        msg_parts = []
-        if details:
-            msg_parts.append(f"已赐予 {player_name}: {', '.join(details)}")
-        if rejected:
-            msg_parts.append(
-                f"储物空间已满（上限 {capacity} 种），以下道具未放入: {', '.join(rejected)}"
-            )
-        if not msg_parts:
-            return False, "未能放入任何道具。", rejected
-        return bool(details), "\n".join(msg_parts), rejected
+            msg_parts = []
+            if details:
+                msg_parts.append(f"已赐予 {player_name}: {', '.join(details)}")
+            if rejected:
+                msg_parts.append(
+                    f"储物空间已满（上限 {capacity} 种），以下道具未放入: {', '.join(rejected)}"
+                )
+            if not msg_parts:
+                return False, "未能放入任何道具。", rejected
+            return bool(details), "\n".join(msg_parts), rejected
 
     async def take_items(self, group_id: str, player_name: str, items: List[Tuple[str, Optional[int]]]) -> Tuple[bool, str]:
         """收回道具。items: [(道具名（可能含等级）, 数量或None), ...]。None=全部收回。
@@ -898,74 +898,74 @@ class LadderService:
         优先收回"无等级"那一行，没有才退而取同名中等级最低的一行。
         （同名不同等级现在是独立行，不再有"按名字匹配到哪行都行"的余地）
         """
-        player = await self.db.get_player_by_name(group_id, player_name)
-        if not player:
-            return False, PLAYER_NOT_FOUND.format(name=player_name)
-        success_details = []
-        fail_details = []
-        extra_notes = []  # 「全部收回」时同名其它等级的提示
-        # 一次读全量，循环内只改本地副本：此前每件道具都要重查一遍玩家的全部道具
-        # （收回 N 件 = N 次全表查询）。副本里的行与 found_items 共享同一个 dict，
-        # 因此同一件道具被请求两次时，第二次看到的是扣减后的数量。
-        inventory = list(await self.db.get_player_items(group_id, player.player_id))
-        for raw_name, quantity in items:
-            base_name, grade = parse_item_full_name(raw_name)
-            found_items = [i for i in inventory if i["item_name"] == base_name]
-            match = self._pick_item_row(found_items, grade)
-            if not match:
-                fail_details.append(f"收回失败：{player_name} 没有道具 {base_name}")
-                continue
-            actual_grade = match["grade"]
-            actual_qty = match["quantity"]
-            if quantity is not None and quantity <= 0:
-                fail_details.append(f"收回失败：{base_name} 的数量必须为正整数")
-                continue
-            if quantity is not None and quantity > actual_qty:
-                fail_details.append(f"收回失败：{player_name} 的 {base_name} 只有 {actual_qty} 个")
-                continue
-            if not await self.db.remove_item(group_id, player.player_id, base_name, quantity,
-                                             grade=actual_grade, require_sufficient=True):
-                # 预读与扣减之间被并发扣走：本地副本已经不准，重读一次再继续
-                inventory = list(await self.db.get_player_items(group_id, player.player_id))
-                fail_details.append(f"收回失败：{player_name} 的 {base_name} 数量不足（可能刚被其他操作扣走）")
-                continue
-            # 扣减成功，同步本地副本（数量归零就整行移出，避免下一次按"还剩 0 个"报错）。
-            # 按身份而不是相等来剔除：dict 相等判定在语义上是"另一行也可能相等"，容易读错。
-            if quantity is None:
-                inventory = [i for i in inventory if i is not match]
-            else:
-                match["quantity"] = actual_qty - quantity
-                if match["quantity"] <= 0:
+        async with self.db.transaction():
+            player = await self.db.get_player_by_name(group_id, player_name)
+            if not player:
+                return False, PLAYER_NOT_FOUND.format(name=player_name)
+            success_details = []
+            fail_details = []
+            extra_notes = []  # 「全部收回」时同名其它等级的提示
+            # 一次读全量，循环内只改本地副本：此前每件道具都要重查一遍玩家的全部道具
+            # （收回 N 件 = N 次全表查询）。副本里的行与 found_items 共享同一个 dict，
+            # 因此同一件道具被请求两次时，第二次看到的是扣减后的数量。
+            inventory = list(await self.db.get_player_items(group_id, player.player_id))
+            for raw_name, quantity in items:
+                base_name, grade = parse_item_full_name(raw_name)
+                found_items = [i for i in inventory if i["item_name"] == base_name]
+                match = self._pick_item_row(found_items, grade)
+                if not match:
+                    fail_details.append(f"收回失败：{player_name} 没有道具 {base_name}")
+                    continue
+                actual_grade = match["grade"]
+                actual_qty = match["quantity"]
+                if quantity is not None and quantity <= 0:
+                    fail_details.append(f"收回失败：{base_name} 的数量必须为正整数")
+                    continue
+                if quantity is not None and quantity > actual_qty:
+                    fail_details.append(f"收回失败：{player_name} 的 {base_name} 只有 {actual_qty} 个")
+                    continue
+                if not await self.db.remove_item(group_id, player.player_id, base_name, quantity,
+                                                 grade=actual_grade, require_sufficient=True):
+                    # 预读与扣减之间被并发扣走：本地副本已经不准，重读一次再继续
+                    inventory = list(await self.db.get_player_items(group_id, player.player_id))
+                    fail_details.append(f"收回失败：{player_name} 的 {base_name} 数量不足（可能刚被其他操作扣走）")
+                    continue
+                # 扣减成功，同步本地副本（数量归零就整行移出，避免下一次按"还剩 0 个"报错）。
+                # 按身份而不是相等来剔除：dict 相等判定在语义上是"另一行也可能相等"，容易读错。
+                if quantity is None:
                     inventory = [i for i in inventory if i is not match]
-            if quantity is None:
-                # 全部收回，显示实际收回数量
-                success_details.append(format_item_display(base_name, actual_grade, actual_qty))
-                # 同名其它等级不会被这次操作碰到，明确提示，免得以为已经全清
-                others = [
-                    i for i in found_items
-                    if (i["item_name"], i["grade"]) != (base_name, actual_grade)
-                ]
-                if others:
-                    more = "、".join(
-                        format_item_display(i["item_name"], i["grade"], i["quantity"])
-                        for i in others
-                    )
-                    extra_notes.append(f"{base_name} 另有 {more}，本次未收回")
-            else:
-                success_details.append(format_item_display(base_name, actual_grade, quantity))
-        await self.db.commit()
+                else:
+                    match["quantity"] = actual_qty - quantity
+                    if match["quantity"] <= 0:
+                        inventory = [i for i in inventory if i is not match]
+                if quantity is None:
+                    # 全部收回，显示实际收回数量
+                    success_details.append(format_item_display(base_name, actual_grade, actual_qty))
+                    # 同名其它等级不会被这次操作碰到，明确提示，免得以为已经全清
+                    others = [
+                        i for i in found_items
+                        if (i["item_name"], i["grade"]) != (base_name, actual_grade)
+                    ]
+                    if others:
+                        more = "、".join(
+                            format_item_display(i["item_name"], i["grade"], i["quantity"])
+                            for i in others
+                        )
+                        extra_notes.append(f"{base_name} 另有 {more}，本次未收回")
+                else:
+                    success_details.append(format_item_display(base_name, actual_grade, quantity))
 
-        result_msg = (
-            f"已从 {player_name} 收回: {', '.join(success_details)}"
-            if success_details else "\n".join(fail_details)
-        )
-        if extra_notes:
-            result_msg += "\n（" + "；".join(extra_notes) + "，如需收回请写明等级）"
-        if not success_details:
-            return False, result_msg
-        if not fail_details:
-            return True, result_msg
-        return True, result_msg + "\n" + "\n".join(fail_details)
+            result_msg = (
+                f"已从 {player_name} 收回: {', '.join(success_details)}"
+                if success_details else "\n".join(fail_details)
+            )
+            if extra_notes:
+                result_msg += "\n（" + "；".join(extra_notes) + "，如需收回请写明等级）"
+            if not success_details:
+                return False, result_msg
+            if not fail_details:
+                return True, result_msg
+            return True, result_msg + "\n" + "\n".join(fail_details)
 
     # === 状态 ===
 

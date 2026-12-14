@@ -89,6 +89,7 @@ class DatabaseManager:
         self._initialized = False
         # 串行化闸门：见 _write_guard / transaction
         self._lock = asyncio.Lock()
+        self._tx_depth = 0
         self._lock_owner: Optional[asyncio.Task] = None
 
     async def initialize(self):
@@ -293,7 +294,7 @@ class DatabaseManager:
                 PRIMARY KEY (group_id, slot_date)
             );
         """)
-        await self._db.commit()
+        await self.commit()
 
         # Migrate old whitelist table (had group_id column) to global whitelist
         await self._migrate_whitelist()
@@ -354,7 +355,7 @@ class DatabaseManager:
         """
         for table in ("wish_daily_creates", "wish_daily_group_creates"):
             await self._db.execute(f"DROP TABLE IF EXISTS {table}")
-        await self._db.commit()
+        await self.commit()
 
     # === 一次性数据迁移记账 ===
 
@@ -377,7 +378,7 @@ class DatabaseManager:
             "VALUES (?, CURRENT_TIMESTAMP)",
             (name,),
         )
-        await self._db.commit()
+        await self.commit()
         logger.info(f"[Migration] {name} 已完成并记账，之后的启动不再重复扫描")
 
     # === 加列（幂等，不记账） ===
@@ -401,7 +402,7 @@ class DatabaseManager:
 
         try:
             await self._db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
-            await self._db.commit()
+            await self.commit()
         except Exception as e:
             await self.rollback()
             raise RuntimeError(
@@ -468,7 +469,7 @@ class DatabaseManager:
                     (clean_name, new_qty, rowid)
                 )
 
-        await self._db.commit()
+        await self.commit()
         # 成功提交后才记账：此前每次启动都全表扫一遍 player_items 并逐行查重
         await self._mark_migration_done(MIGRATION_ITEM_NAMES)
 
@@ -538,7 +539,7 @@ class DatabaseManager:
                     logger.info(f"[Migration] Row {rowid}: '{old_name}' → base='{base_name}', grade='{target_grade}'")
 
             if migrated or merged:
-                await self._db.commit()
+                await self.commit()
                 logger.info(f"[Migration] 道具等级迁移：改写 {migrated} 行，合并 {merged} 行")
             # 没有脏数据可迁也要记账——否则"健康库"每次启动都得再全表扫一遍
             await self._mark_migration_done(MIGRATION_ITEM_GRADE)
@@ -605,7 +606,7 @@ class DatabaseManager:
             await self._db.execute(
                 "CREATE INDEX IF NOT EXISTS idx_player_items_lookup ON player_items(group_id, player_id)"
             )
-            await self._db.commit()
+            await self.commit()
             logger.info("[Migration] player_items 重建完成")
         except Exception as e:
             await self._db.rollback()
@@ -644,7 +645,7 @@ class DatabaseManager:
                     f"（暂存 {new_rows} 行 / 主表 {main_rows} 行）"
                 )
                 await self._db.execute("DROP TABLE player_items_new")
-                await self._db.commit()
+                await self.commit()
                 return
             logger.warning(
                 f"[Migration] 上次重建中断：player_items 为空、暂存表有 {new_rows} 行，改用暂存表恢复"
@@ -654,7 +655,7 @@ class DatabaseManager:
             logger.warning("[Migration] 上次重建中断：player_items 缺失，从暂存表恢复")
 
         await self._db.execute("ALTER TABLE player_items_new RENAME TO player_items")
-        await self._db.commit()
+        await self.commit()
 
     async def _migrate_qq_id(self):
         """Add qq_id column + unique-per-group index to players table.
@@ -665,7 +666,7 @@ class DatabaseManager:
 
         if "qq_id" not in columns:
             await self._db.execute("ALTER TABLE players ADD COLUMN qq_id TEXT")
-            await self._db.commit()
+            await self.commit()
             logger.info("[Migration] Added qq_id column to players")
 
         # 索引创建放在 if 之外：曾经出现过「列已加、索引没建成」的半应用状态
@@ -680,7 +681,7 @@ class DatabaseManager:
                 "CREATE UNIQUE INDEX IF NOT EXISTS idx_players_qq "
                 "ON players(group_id, qq_id)"
             )
-            await self._db.commit()
+            await self.commit()
         except aiosqlite.IntegrityError:
             await self.rollback()
             async with self._db.execute(
@@ -718,14 +719,14 @@ class DatabaseManager:
             await self._db.execute("DROP TABLE whitelist")
             await self._db.execute("ALTER TABLE whitelist_new RENAME TO whitelist")
             await self._db.execute("CREATE INDEX IF NOT EXISTS idx_whitelist_lookup ON whitelist(entry_type, entry_id)")
-            await self._db.commit()
+            await self.commit()
 
     async def _migrate_whitelist_remove_groups(self):
         """移除白名单中已废弃的 group 类型条目。"""
         cursor = await self._db.execute("DELETE FROM whitelist WHERE entry_type = 'group'")
         if cursor.rowcount > 0:
             logger.info(f"[Migration] 移除 {cursor.rowcount} 条已废弃的 group 白名单")
-        await self._db.commit()
+        await self.commit()
 
     async def get_whitelist_faith(self, entry_id: str) -> Optional[str]:
         """获取白名单条目对应的信仰名。"""
@@ -742,7 +743,7 @@ class DatabaseManager:
             "UPDATE whitelist SET faith = ? WHERE entry_id = ? AND entry_type = 'user'",
             (faith, entry_id)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount > 0
 
     async def get_whitelist_with_faith(self) -> List[dict]:
@@ -840,7 +841,7 @@ class DatabaseManager:
             "DELETE FROM whitelist WHERE entry_type = 'pending' AND entry_id = ?",
             (entry_id,)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount > 0
 
     async def remove_whitelist_entry_everywhere(self, entry_id: str) -> int:
@@ -852,7 +853,7 @@ class DatabaseManager:
             "DELETE FROM whitelist WHERE entry_id = ? AND entry_type IN ('user', 'pending')",
             (entry_id,)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount
 
     async def add_pending(self, entry_id: str, added_by: str) -> bool:
@@ -908,7 +909,7 @@ class DatabaseManager:
             f"DELETE FROM whitelist WHERE entry_type = ? AND entry_id IN ({placeholders})",
             (entry_type, *ids)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount
 
     def _row_to_player(self, row) -> Player:
@@ -945,7 +946,7 @@ class DatabaseManager:
             (player_id, group_id, player_name, initial_ladder, initial_pilgrimage)
         )
         if commit:
-            await self._db.commit()
+            await self.commit()
         # 刚刚 upsert 过，此处必然存在
         return await self.get_player(group_id, player_id)
 
@@ -1126,6 +1127,10 @@ class DatabaseManager:
             commit: If True (default), commits immediately. Set to False for batch operations
                     that should be committed atomically by the caller.
         """
+        if commit:
+            async with self.transaction():
+                return await self.update_scores(group_id, player_id, ladder_delta, pilgrimage_delta,
+                                                operator_id, reason, commit=False)
         # Check player exists
         async with self._db.execute(
             "SELECT player_id FROM players WHERE player_id = ? AND group_id = ?",
@@ -1146,9 +1151,6 @@ class DatabaseManager:
             (player_id, group_id, ladder_delta, pilgrimage_delta, reason, operator_id)
         )
 
-        if commit:
-            await self._db.commit()
-
         # Return updated player (same connection, no nested open)
         return await self.get_player(group_id, player_id)
 
@@ -1164,6 +1166,12 @@ class DatabaseManager:
         - 余额上限只在这里守（10 亿）；100 万/次在命令与批量层限制；
         - commit=False 供 service 的 transaction() 使用。
         """
+        if commit:
+            async with self.transaction():
+                return await self.update_faith_points(
+                    group_id, player_id, delta, operator_id, reason,
+                    commit=False, require_sufficient=require_sufficient,
+                )
         delta = int(delta)
         if delta == 0:
             player = await self.get_player(group_id, player_id)
@@ -1204,9 +1212,6 @@ class DatabaseManager:
             (player_id, group_id, delta, reason, operator_id),
         )
 
-        if commit:
-            await self._db.commit()
-
         async with self._db.execute(
             "SELECT faith_points FROM players WHERE group_id = ? AND player_id = ?",
             (group_id, player_id),
@@ -1232,7 +1237,7 @@ class DatabaseManager:
             (class_name, faith_name, player_id, group_id)
         )
         if commit:
-            await self._db.commit()
+            await self.commit()
         return await self.get_player(group_id, player_id)
 
     async def set_player_faith(
@@ -1250,7 +1255,7 @@ class DatabaseManager:
             "UPDATE players SET faith = ?, updated_at = CURRENT_TIMESTAMP WHERE player_id = ? AND group_id = ?",
             (faith_name, player_id, group_id)
         )
-        await self._db.commit()
+        await self.commit()
         return await self.get_player(group_id, player_id)
 
     async def set_player_specific_faith(
@@ -1283,7 +1288,7 @@ class DatabaseManager:
                 (specific_faith, player_id, group_id)
             )
         if commit:
-            await self._db.commit()
+            await self.commit()
         return await self.get_player(group_id, player_id)
 
     async def set_oathbreaker(
@@ -1307,7 +1312,7 @@ class DatabaseManager:
                 "UPDATE players SET oathbreaker = 1, faith = NULL, updated_at = CURRENT_TIMESTAMP WHERE player_id = ? AND group_id = ?",
                 (player_id, group_id)
             )
-        await self._db.commit()
+        await self.commit()
         return await self.get_player(group_id, player_id)
 
     async def clear_oathbreaker(self, group_id: str, player_id: str) -> Optional[Player]:
@@ -1323,7 +1328,7 @@ class DatabaseManager:
             "UPDATE players SET oathbreaker = 0, updated_at = CURRENT_TIMESTAMP WHERE player_id = ? AND group_id = ?",
             (player_id, group_id)
         )
-        await self._db.commit()
+        await self.commit()
         return await self.get_player(group_id, player_id)
 
     async def delete_player(self, group_id: str, player_id: str) -> bool:
@@ -1422,7 +1427,7 @@ class DatabaseManager:
             "UPDATE players SET ladder_score = ?, pilgrimage_score = ?, updated_at = CURRENT_TIMESTAMP WHERE group_id = ?",
             (initial_ladder, initial_pilgrimage, group_id)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount
 
     async def delete_all_players(self, group_id: str) -> int:
@@ -1476,7 +1481,7 @@ class DatabaseManager:
                 "INSERT INTO whitelist (entry_type, entry_id, added_by, faith) VALUES (?, ?, ?, ?)",
                 (entry_type, entry_id, added_by, faith)
             )
-            await self._db.commit()
+            await self.commit()
             return True
         except aiosqlite.IntegrityError:
             await self.rollback()
@@ -1490,7 +1495,7 @@ class DatabaseManager:
             "DELETE FROM whitelist WHERE entry_type = ? AND entry_id = ?",
             (entry_type, entry_id)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount > 0
 
     async def is_whitelisted(self, user_id: str) -> bool:
@@ -1531,7 +1536,7 @@ class DatabaseManager:
             "DELETE FROM score_history WHERE timestamp < ?",
             (cutoff,)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount
 
     async def purge_daily_tables(self, retention_days: int = 90) -> int:
@@ -1550,7 +1555,7 @@ class DatabaseManager:
             "DELETE FROM prayer_daily_hits WHERE hit_date < ?", (cutoff,)
         )
         deleted += cursor.rowcount
-        await self._db.commit()
+        await self.commit()
         return deleted
 
     # --- Backup ---
@@ -1760,7 +1765,7 @@ class DatabaseManager:
                 "DELETE FROM player_items WHERE group_id = ? AND player_id = ? AND item_name = ? AND grade = ?",
                 (group_id, player_id, item_name, grade_to_storage(grade))
             )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount
 
     async def get_player_items(self, group_id: str, player_id: str) -> list:
@@ -2014,7 +2019,7 @@ class DatabaseManager:
             "DELETE FROM player_statuses WHERE expire_at <= ?",
             (now,)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount
 
     async def close(self):
@@ -2044,50 +2049,46 @@ class DatabaseManager:
 
     @contextlib.asynccontextmanager
     async def transaction(self):
-        """多步写入的原子边界：正常退出统一提交，中途抛错则整体回滚。
-
-        块内调用各写方法时传 `commit=False`，不要自己 commit。
-        """
+        """同一任务可嵌套；只有最外层能提交共享连接。"""
         async with self._write_guard():
+            depth = self._tx_depth
+            savepoint = f"ladder_{depth}"
+            # 兼容已有未提交的低层写入，失败时只撤销本次操作。
+            nested = depth > 0 or self._db.in_transaction
+            self._tx_depth += 1
             try:
+                await self._db.execute(f"SAVEPOINT {savepoint}" if nested else "BEGIN IMMEDIATE")
                 yield
+                if nested:
+                    await self._db.execute(f"RELEASE {savepoint}")
+                if not depth:
+                    await self._db.commit()
             except BaseException:
-                await self.rollback()
+                if nested:
+                    try:
+                        await self._db.execute(f"ROLLBACK TO {savepoint}")
+                        await self._db.execute(f"RELEASE {savepoint}")
+                    except aiosqlite.OperationalError:
+                        # RELEASE 后提交失败，保存点已消失，必须回滚整笔事务。
+                        await self._db.rollback()
+                else:
+                    await self._db.rollback()
                 raise
-            await self.commit()
+            finally:
+                self._tx_depth = depth
 
-    @contextlib.asynccontextmanager
-    async def transaction_savepoint(self):
-        """只回滚块内写入的事务边界（SAVEPOINT）。
-
-        与 transaction() 的区别：失败时只撤销块内语句，不碰块外尚未提交的写入。
-        赠送发起会扣道具、扣手续费、写 pending，失败必须整体撤销；但测试/调用方
-        可能在同一个连接上刚写过别的数据（尚未 commit），不能把那些一起回滚。
-        块内仍应传 `commit=False`；成功时统一提交。
-        """
-        async with self._write_guard():
-            await self._db.execute("SAVEPOINT faith_ladder_tx")
-            try:
-                yield
-            except BaseException:
-                await self._db.execute("ROLLBACK TO faith_ladder_tx")
-                await self._db.execute("RELEASE faith_ladder_tx")
-                raise
-            await self._db.execute("RELEASE faith_ladder_tx")
-            await self.commit()
+    def transaction_savepoint(self):
+        """兼容原有调用；transaction 已支持保存点。"""
+        return self.transaction()
 
     async def commit(self):
-        """Commit the current transaction. Exposed for multi-step atomic operations."""
-        if self._db:
+        """显式业务事务内的提交延迟到最外层。"""
+        if self._db and not self._tx_depth:
             await self._db.commit()
 
     async def rollback(self):
-        """Rollback the current transaction. Used on error to discard uncommitted writes."""
-        if self._db:
-            try:
-                await self._db.rollback()
-            except Exception:
-                pass
+        if self._db and not self._tx_depth:
+            await self._db.rollback()
 
     # === 待处理赠送 ===
 
@@ -2108,7 +2109,7 @@ class DatabaseManager:
                 (group_id, receiver_id, sender_id, sender_name, receiver_name, items_json)
             )
             if commit:
-                await self._db.commit()
+                await self.commit()
             return True
         except aiosqlite.IntegrityError:
             if commit:
@@ -2140,7 +2141,7 @@ class DatabaseManager:
             "DELETE FROM pending_gifts WHERE group_id = ? AND receiver_id = ?",
             (group_id, receiver_id)
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount > 0
 
     async def get_expired_pending_gifts(self, max_age_seconds: int = 240) -> list:
@@ -2195,7 +2196,7 @@ class DatabaseManager:
         ) as cursor:
             row = await cursor.fetchone()
         if commit:
-            await self._db.commit()
+            await self.commit()
         return max(0, int(row[0])) if row else 0
 
     async def reset_lottery_group_invested(
@@ -2217,7 +2218,7 @@ class DatabaseManager:
             (group_id,),
         )
         if commit:
-            await self._db.commit()
+            await self.commit()
         return old
 
     async def set_lottery_pity(
@@ -2230,7 +2231,7 @@ class DatabaseManager:
             (max(0, int(pity)), group_id, player_id),
         )
         if commit:
-            await self._db.commit()
+            await self.commit()
         return cursor.rowcount > 0
 
     async def get_economy_op(
@@ -2291,7 +2292,7 @@ class DatabaseManager:
             ),
         )
         if commit:
-            await self._db.commit()
+            await self.commit()
 
     async def get_recent_draws(
         self, group_id: str, player_id: str, limit: int = 1
@@ -2360,7 +2361,7 @@ class DatabaseManager:
                 "INSERT INTO prayer_daily_hits (group_id, player_id, hit_date, delta) VALUES (?, ?, ?, ?)",
                 (group_id, player_id, today, delta)
             )
-            await self._db.commit()
+            await self.commit()
             return True
         except aiosqlite.IntegrityError:
             return False  # 并发重复触发（唯一约束拦住）
@@ -2399,7 +2400,7 @@ class DatabaseManager:
                 "INSERT INTO gift_daily_accepts (group_id, receiver_id, accept_date) VALUES (?, ?, ?)",
                 (group_id, receiver_id, today)
             )
-            await self._db.commit()
+            await self.commit()
             return True
         except Exception as e:
             # 该表没有唯一约束，正常插入不会冲突；出错即真实故障，必须留痕
@@ -3115,7 +3116,7 @@ class DatabaseManager:
             "AND (last_reminded_at IS NULL OR last_reminded_at <= ?)",
             (_utc_now_stamp(), team_id, WISH_RECRUITING, cutoff),
         )
-        await self._db.commit()
+        await self.commit()
         return cursor.rowcount == 1
 
     async def disband_stale_wish_teams(self, cutoff: str) -> List[dict]:
