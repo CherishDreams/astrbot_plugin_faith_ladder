@@ -2,6 +2,7 @@
 Ladder service - core business logic for score management.
 """
 
+import aiosqlite
 import json
 import re
 import time
@@ -39,13 +40,6 @@ except ImportError:
 # 单个道具一次批量录入的数量上限。解析时按数量展开成列表，不设上限的话
 # 一条 `铁剑*2000000` 就能让插件吃掉几十 MB 内存。
 MAX_ITEM_QUANTITY = 9999
-
-
-class _QqBindConflict(Exception):
-    """事务内发现该 QQ 刚被别的玩家绑走：抛错以触发 transaction() 整体回滚。
-
-    不能用 return：return 从 `async with` 块里出来时事务会正常提交。
-    """
 
 
 class _GiftAbort(Exception):
@@ -284,20 +278,16 @@ class LadderService:
         Add scores to a player. Player must already exist.
         Returns (success, message).
         """
-        # Check player exists (do NOT auto-create)
-        existing = await self.db.get_player(group_id, target_player_id)
-        if not existing:
-            return False, PLAYER_NOT_FOUND.format(name=target_player_name)
-
-        # Update scores
-        updated = await self.db.update_scores(
-            group_id, target_player_id,
-            ladder_delta, pilgrimage_delta,
-            operator_id, reason
-        )
-
-        if not updated:
-            return False, PLAYER_NOT_FOUND.format(name=target_player_name)
+        async with self.db.transaction():
+            existing = await self.db.get_player(group_id, target_player_id)
+            if not existing or existing.player_name != target_player_name:
+                return False, PLAYER_NOT_FOUND.format(name=target_player_name)
+            updated = await self.db.update_scores(
+                group_id, target_player_id, ladder_delta, pilgrimage_delta,
+                operator_id, reason, commit=False,
+            )
+            if not updated:
+                raise RuntimeError('积分写入失败')
 
         # 失效排行榜缓存（积分变化后排行榜可能变化）
         self.invalidate_leaderboard_cache(group_id)
@@ -464,59 +454,32 @@ class LadderService:
         if not Player.validate_faith(faith_name):
             return False, f"无效命途: {faith_name}。可选: {'/'.join(VALID_PATHS)}"
 
-        # Check if player already exists
-        existing = await self.db.get_player_by_name(group_id, player_name)
-        if existing:
-            return False, f"玩家 {player_name} 已存在，无法重复录入。"
-
-        # Check QQ uniqueness up-front (friendly error before inserting)
-        if qq_id:
-            existing_qq = await self.db.get_player_by_qq(group_id, str(qq_id))
-            if existing_qq:
-                return False, (
-                    f"QQ {qq_id} 已被玩家 {existing_qq.player_name} 绑定，"
-                    "一个 QQ 在同一群只能绑定一个玩家。"
-                )
-
-        # 以下四步 + QQ 绑定必须整体成立，包进 transaction()：块内期间别的命令
-        # 无法执行提交，QQ 绑定失败时 rollback 才真的能撤销（此前各子操作共用
-        # 一条连接但各自 commit，"注册回滚"只是句谎话）
-        player_id = f"name:{player_name}"
+        qq_id = str(qq_id) if qq_id else None
+        if qq_id and not (qq_id.isascii() and qq_id.isdigit()):
+            return False, "无效 QQ 号。"
         try:
             async with self.db.transaction():
-                await self.db.upsert_player(
-                    group_id, player_id, player_name,
-                    initial_ladder=ladder_score,
-                    initial_pilgrimage=pilgrimage_score,
-                    commit=False,
-                )
-
-                # Set class and faith
-                await self.db.set_player_class(group_id, player_id, class_name, faith_name, commit=False)
-
-                # 具体信仰（如"繁荣"）：名片里解析到就一并落库，查询/文案/主题消息都用它
-                if specific_faith:
-                    await self.db.set_player_specific_faith(
-                        group_id, player_id, specific_faith, commit=False
-                    )
-
-                # Record in score history
-                await self.db.update_scores(
-                    group_id, player_id, 0, 0,
-                    operator_id, f"录入玩家: {player_name}",
-                    commit=False,
-                )
-
-                # Bind QQ if provided
-                if qq_id:
-                    qq_binding_ok = await self.db.set_player_qq(
-                        group_id, player_id, str(qq_id), commit=False
-                    )
-                    if not qq_binding_ok:
-                        # Race: another player bound this QQ between our check and now
-                        raise _QqBindConflict(str(qq_id))
-        except _QqBindConflict as conflict:
-            return False, f"QQ {conflict} 已被其他玩家绑定，注册回滚。"
+                if await self.db.get_player_by_name(group_id, player_name):
+                    return False, f"玩家 {player_name} 已存在，无法重复录入。"
+                owner = await self.db.get_player_by_qq(group_id, qq_id) if qq_id else None
+                if owner:
+                    return False, f"QQ {qq_id} 已被玩家 {owner.player_name} 绑定，一个 QQ 在同一群只能绑定一个玩家。"
+                player_id = await self.db.insert_player(group_id, player_name, qq_id)
+                if not await self.db.set_player_class(
+                    group_id, player_id, class_name, faith_name, commit=False,
+                ):
+                    raise RuntimeError('注册职业写入失败')
+                if specific_faith and not await self.db.set_player_specific_faith(
+                    group_id, player_id, specific_faith, commit=False,
+                ):
+                    raise RuntimeError('注册信仰写入失败')
+                if not await self.db.update_scores(
+                    group_id, player_id, ladder_score, pilgrimage_score,
+                    operator_id, f"录入玩家: {player_name}", commit=False,
+                ):
+                    raise RuntimeError('注册初始积分写入失败')
+        except aiosqlite.IntegrityError:
+            return False, "玩家名或 QQ 编号存在冲突，注册回滚。"
 
         # 新玩家会影响榜单名次，必须失效缓存（否则榜单最多陈旧 30 秒）
         self.invalidate_leaderboard_cache(group_id)

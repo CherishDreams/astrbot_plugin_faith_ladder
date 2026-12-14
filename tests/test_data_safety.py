@@ -1,5 +1,7 @@
 """跨业务数据安全回归。"""
 import asyncio
+import sqlite3
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,6 +13,32 @@ async def register(db, name, qq):
     return (await LadderService(db).register_player(
         '100', name, '生命', '战士', 1000, 100, 'op', qq_id=qq,
     ))[0]
+
+
+async def test_reuse_renamed_player(db_manager):
+    db = db_manager
+    assert await register(db, 'Old', '101')
+    original = await db.get_player_by_name('100', 'Old')
+    await db.add_item('100', original.player_id, 'Gem', 3)
+    await db.commit()
+    assert (await db.rename_player_by_name('100', 'Old', 'New'))[0]
+    assert await register(db, 'Old', '102')
+    assert (await db.get_player_by_name('100', 'New')).player_id == '101'
+    assert (await db.get_player_by_name('100', 'Old')).player_id == '102'
+    assert not await db.get_player_items('100', '102')
+    async with db._db.execute('SELECT ladder_change, pilgrimage_change FROM score_history '
+                              "WHERE player_id='102'") as cur:
+        assert await cur.fetchall() == [(1000, 100)]
+    ok, _ = await LadderService(db).add_score('100', '101', 'Old', 50, 0, 'admin')
+    assert not ok and (await db.get_player('100', '101')).ladder_score == 1000
+    assert (await db.get_player_items('100', '101'))[0]['quantity'] == 3
+
+
+@pytest.mark.parametrize('name,qq', [('A', '102'), ('B', '101')])
+async def test_concurrent_registration(db_manager, name, qq):
+    results = await asyncio.gather(register(db_manager, 'A', '101'), register(db_manager, name, qq))
+    assert sorted(results) == [False, True]
+    assert len(await db_manager.get_all_players_in_group('100')) == 1
 
 
 async def test_nested_rollback(db_manager):
@@ -48,6 +76,32 @@ async def test_cross_group_commit_after_failure(db_manager, monkeypatch):
     assert not await db.get_player_items('100', p.player_id)
 
 
+async def test_gate_read_only(stubbed_astrbot, db_manager):
+    from astrbot_plugin_faith_ladder.main import FaithLadderPlugin, Context
+    plugin = FaithLadderPlugin(Context(), {})
+    plugin.db_manager = db_manager
+    await register(db_manager, 'Sample', '101')
+    p = await db_manager.get_player_by_name('100', 'Sample')
+    await db_manager.set_player_specific_faith('100', p.player_id, '诞育')
+    ev = SimpleNamespace(message_obj=SimpleNamespace(group_id='100'), get_sender_id=lambda: '102',
+                         bot=SimpleNamespace(get_group_member_info=AsyncMock(return_value={'card': '【欺诈】 Sample'})))
+    await plugin._gate(ev, 'query')
+    after = await db_manager.get_player('100', p.player_id)
+    assert (after.faith, after.specific_faith) == ('生命', '诞育')
+
+
+async def test_non_group(stubbed_astrbot):
+    from astrbot_plugin_faith_ladder.main import FaithLadderPlugin, Context
+    plugin = FaithLadderPlugin(Context(), {})
+    for group in (None, '', 0, 'None', '-1', 'bad', ' '):
+        ev = SimpleNamespace(message_obj=SimpleNamespace(group_id=group), unified_msg_origin='private')
+        assert await plugin._gate(ev, None) == (True, None)
+    private = SimpleNamespace(message_obj=SimpleNamespace(group_id='100'),
+                              is_private_chat=lambda: True, unified_msg_origin='private')
+    assert await plugin._gate(private, 'query') == (True, None)
+    assert not plugin._group_umos
+
+
 async def test_cancel_and_commit_failure(db_manager, monkeypatch):
     db = db_manager
     entered = asyncio.Event()
@@ -70,3 +124,56 @@ async def test_cancel_and_commit_failure(db_manager, monkeypatch):
                 await db.upsert_player('100', '102', 'B')
     await db.upsert_player('200', '103', 'C')
     assert not await db.get_all_players_in_group('100')
+
+
+@pytest.mark.parametrize('kind', ['score', 'faith'])
+async def test_history_failure_does_not_leak(db_manager, kind):
+    db = db_manager
+    await register(db, 'A', '101')
+    await db._db.execute("CREATE TEMP TRIGGER fail_history BEFORE INSERT ON score_history "
+                         "BEGIN SELECT RAISE(ABORT, 'history failure'); END")
+    with pytest.raises(sqlite3.IntegrityError, match='history failure'):
+        if kind == 'score':
+            await db.update_scores('100', '101', 10, 10, 'op')
+        else:
+            await db.update_faith_points('100', '101', 10)
+    await db.upsert_player('200', '102', 'Other')
+    await db.close()
+    await db.initialize()
+    player = await db.get_player('100', '101')
+    assert (player.ladder_score, player.pilgrimage_score, player.faith_points) == (1000, 100, 0)
+
+
+async def test_query_at_uses_binding_and_rejects_conflicting_card(stubbed_astrbot, db_manager):
+    from astrbot_plugin_faith_ladder.main import FaithLadderPlugin, Context
+    plugin = FaithLadderPlugin(Context(), {})
+    plugin.db_manager = db_manager
+    plugin.ladder_service = LadderService(db_manager)
+    await register(db_manager, 'Alice', '101')
+    await register(db_manager, 'Bob', '102')
+    plugin._check_perm = AsyncMock(return_value=True)
+    plugin._get_at_user_id = AsyncMock(return_value='101')
+    plugin._get_args = lambda *args: ''
+    event = SimpleNamespace(message_obj=SimpleNamespace(group_id='100'), get_sender_id=lambda: '101',
+                            plain_result=str, bot=SimpleNamespace(
+                                get_group_member_info=AsyncMock(return_value={'card': 'Bob'})))
+    result = [text async for text in plugin._query_impl(event)]
+    assert 'Alice' in result[0] and 'Bob' not in result[0]
+    player, error = await plugin._resolve_player_by_at('100', '103', event)
+    assert not player and error and '绑定' in error
+
+
+async def test_plugin_reload_preserves_binding(stubbed_astrbot):
+    from astrbot_plugin_faith_ladder.main import FaithLadderPlugin, Context
+    for first in (True, False):
+        plugin = FaithLadderPlugin(Context(), {})
+        try:
+            await plugin.initialize()
+            task = plugin._scheduler._gift_cleanup_task
+            assert not task.done()
+            if first:
+                assert await register(plugin.db_manager, 'A', '101')
+            assert (await plugin.db_manager.get_player_by_qq('100', '101')).player_id == '101'
+        finally:
+            await plugin.terminate()
+        assert task.done() and plugin.db_manager._db is None

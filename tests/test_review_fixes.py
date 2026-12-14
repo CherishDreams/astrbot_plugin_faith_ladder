@@ -804,7 +804,7 @@ class TestRebindQQ:
         await db.upsert_player("g1", "u1", "Alice")
         ok, _, old = await db.rebind_player_qq("g1", "u1", "999")
         assert ok is True
-        player = await db.get_player("g1", "u1")
+        player = await db.get_player("g1", "999")
         assert player.qq_id == "999"
 
 

@@ -6,6 +6,7 @@
 """
 
 import asyncio
+import secrets
 import contextlib
 import functools
 import inspect
@@ -15,6 +16,7 @@ from typing import List, Optional, Tuple
 from datetime import datetime, timedelta, timezone
 
 from astrbot_plugin_faith_ladder import constants
+from astrbot_plugin_faith_ladder.player_ids import MIGRATION_IDENTITY, id_in_use, migrate_ids, move_player
 from astrbot_plugin_faith_ladder.item_utils import (
     grade_to_storage,
     grade_from_storage,
@@ -90,14 +92,58 @@ class DatabaseManager:
         # 串行化闸门：见 _write_guard / transaction
         self._lock = asyncio.Lock()
         self._tx_depth = 0
+        self._blocked_groups = set()
         self._lock_owner: Optional[asyncio.Task] = None
 
     async def initialize(self):
         """Create database and tables if they don't exist. Opens persistent connection."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
+        existing = self.db_path.exists() and self.db_path.stat().st_size > 0
         self._db = await aiosqlite.connect(self.db_path)
-        await self._create_tables()
-        self._initialized = True
+        self._blocked_groups.clear()
+        try:
+            if existing:
+                async with self._db.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+                ) as cur:
+                    has_ledger = await cur.fetchone()
+                if not has_ledger or not await self._migration_done(MIGRATION_IDENTITY):
+                    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+                    await self.backup_to(self.data_dir / f'pre-4.1.5-{stamp}.db')
+            await self._create_tables()
+            await self._migrate_identity()
+            self._initialized = True
+        except BaseException:
+            await self.close()
+            raise
+
+    def identity_blocked(self, group_id: str) -> bool:
+        return group_id in self._blocked_groups
+
+    async def _migrate_identity(self):
+        async with self.transaction():
+            for col in ('player_name', 'qq_id'):
+                async with self._db.execute(
+                    f'SELECT group_id, {col} FROM players WHERE {col} IS NOT NULL '
+                    f'GROUP BY group_id, {col} HAVING COUNT(*) > 1'
+                ) as cur:
+                    for group, value in await cur.fetchall():
+                        logger.error(f'[Migration] 群 {group} 存在重复 {col}: {value!r}')
+                        self._blocked_groups.add(group)
+            if not self._blocked_groups:
+                await self._db.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_players_name '
+                                       'ON players(group_id, player_name)')
+            if not await self._migration_done(MIGRATION_IDENTITY):
+                await self._ensure_column('pending_gifts', 'gift_id', 'TEXT')
+                await self._db.execute('UPDATE pending_gifts SET gift_id=lower(hex(randomblob(16))) '
+                                       'WHERE gift_id IS NULL')
+                await self._db.execute('CREATE UNIQUE INDEX IF NOT EXISTS uq_gift_id ON pending_gifts(gift_id)')
+                await self._db.execute('INSERT INTO schema_migrations(name) VALUES (?)', (MIGRATION_IDENTITY,))
+            # 记账只管一次性升级。被隔离的群人工处理后，重启仍需迁移未对齐的 ID。
+            await migrate_ids(self._db, self._blocked_groups)
+            if self._blocked_groups:
+                logger.error(f'[Migration] 群 {sorted(self._blocked_groups)} 存在重名、重复绑定或 ID 冲突，'
+                             '已暂停这些群的指令。请备份后人工修复并重启。')
 
     async def _create_tables(self):
         """Create all required database tables and indexes."""
@@ -997,77 +1043,52 @@ class DatabaseManager:
                 return None
             return self._row_to_player(row)
 
-    async def set_player_qq(self, group_id: str, player_id: str, qq_id: str, commit: bool = True) -> bool:
-        """Bind a QQ ID to a player. Returns True on success, False on unique conflict.
+    async def insert_player(self, group_id: str, name: str, qq_id: Optional[str]) -> str:
+        """仅用于注册，绝不覆盖旧记录。无 QQ 的手工录入使用独立临时编号。"""
+        if self.identity_blocked(group_id):
+            raise aiosqlite.IntegrityError('存在未解决的身份冲突')
+        player_id = str(qq_id) if qq_id else 'unbound:' + secrets.token_hex(16)
+        if await id_in_use(self._db, group_id, player_id):
+            raise aiosqlite.IntegrityError('玩家编号已占用')
+        await self._db.execute(
+            'INSERT INTO players(group_id, player_id, player_name, qq_id, ladder_score, pilgrimage_score) '
+            'VALUES (?, ?, ?, ?, 0, 0)', (group_id, player_id, name, qq_id),
+        )
+        return player_id
 
-        并发下两个绑定请求可能同时通过上面的检查，因此这里额外捕获唯一索引
-        （idx_players_qq）冲突并返回 False，而不是让 IntegrityError 冒到调用方。
-        commit=False 供多步原子写入的调用方使用（见 register_player）。
-        """
-        qq_id = str(qq_id)
-        # Check existing binding for this QQ (same or different player)
-        async with self._db.execute(
-            "SELECT player_id FROM players WHERE group_id = ? AND qq_id = ?",
-            (group_id, qq_id)
-        ) as cursor:
-            row = await cursor.fetchone()
-            if row and row[0] != player_id:
-                return False  # QQ already bound to another player in this group
-        try:
-            cursor = await self._db.execute(
-                "UPDATE players SET qq_id = ?, updated_at = CURRENT_TIMESTAMP "
-                "WHERE group_id = ? AND player_id = ?",
-                (qq_id, group_id, player_id)
-            )
-        except aiosqlite.IntegrityError:
-            await self.rollback()
-            return False
-        if commit:
-            await self._db.commit()
-        # rowcount 为 0 表示玩家不存在，绑定并未真正发生
-        return cursor.rowcount > 0
+    async def set_player_qq(self, group_id: str, player_id: str, qq_id: str, commit: bool = True) -> bool:
+        """首次绑定；替换已有绑定必须显式换绑。"""
+        async with self.transaction():
+            player = await self.get_player(group_id, player_id)
+            if not player or (player.qq_id and player.qq_id != str(qq_id)):
+                return False
+            ok, _, _ = await self.rebind_player_qq(group_id, player_id, qq_id)
+            return ok
 
     async def rebind_player_qq(
         self, group_id: str, player_id: str, new_qq: str
     ) -> Tuple[bool, str, Optional[str]]:
-        """换绑玩家 QQ：先清除该玩家旧绑定，再绑定到新 QQ。
-        返回 (success, message, old_qq)。若 new_qq 已被其他玩家占用，返回冲突错误。
-        """
         new_qq = str(new_qq)
-        # 1) 查旧绑定
-        async with self._db.execute(
-            "SELECT qq_id FROM players WHERE group_id = ? AND player_id = ?",
-            (group_id, player_id)
-        ) as cursor:
-            row = await cursor.fetchone()
-            old_qq = row[0] if row else None
-
-        # 2) 若新 QQ 已被其他玩家占用 → 拒绝
-        async with self._db.execute(
-            "SELECT player_id, player_name FROM players WHERE group_id = ? AND qq_id = ?",
-            (group_id, new_qq)
-        ) as cursor:
-            conflict = await cursor.fetchone()
-            if conflict and conflict[0] != player_id:
-                return False, f"QQ {new_qq} 已被玩家 {conflict[1]} 绑定，请先让其换绑或解绑。", old_qq
-
-        # 3) 更新为新 QQ
-        # 按 rowcount 判定：玩家不存在时 UPDATE 匹配 0 行，此前会照样回"换绑成功"
-        try:
-            cursor = await self._db.execute(
-                "UPDATE players SET qq_id = ?, updated_at = CURRENT_TIMESTAMP "
-                "WHERE group_id = ? AND player_id = ?",
-                (new_qq, group_id, player_id)
-            )
-        except aiosqlite.IntegrityError:
-            # 并发下另一个请求刚把该 QQ 绑给了别人（上面第 2 步检查之后）
-            await self.rollback()
-            return False, f"QQ {new_qq} 已被其他玩家绑定，请先让其换绑或解绑。", old_qq
-        if cursor.rowcount <= 0:
-            await self.rollback()
-            return False, "该玩家不在本宇宙，未做任何修改。", old_qq
-        await self._db.commit()
-        return True, "换绑成功", old_qq
+        async with self.transaction():
+            player = await self.get_player(group_id, player_id)
+            if not player:
+                return False, "该玩家不在本宇宙，未做任何修改。", None
+            old = player.qq_id
+            if self.identity_blocked(group_id) or not new_qq.isascii() or not new_qq.isdigit():
+                return False, "群内身份冲突或无效 QQ，未做任何修改。", old
+            conflict = await self.get_player_by_qq(group_id, new_qq)
+            if conflict and conflict.player_id != player_id:
+                return False, f"QQ {new_qq} 已被玩家 {conflict.player_name} 绑定，请先让其换绑或解绑。", old
+            if player_id != new_qq:
+                if await id_in_use(self._db, group_id, new_qq):
+                    return False, "该 QQ 对应的编号仍有历史数据，请先核实。", old
+                await move_player(self._db, group_id, player_id, new_qq)
+            if old != new_qq:
+                await self._db.execute(
+                    'UPDATE players SET qq_id=?, updated_at=CURRENT_TIMESTAMP WHERE group_id=? AND player_id=?',
+                    (new_qq, group_id, new_qq),
+                )
+            return True, "换绑成功", old
 
     async def get_top_players(self, group_id: str, limit: int = 10, min_ladder_score: int = 0) -> List[Player]:
         """Get top players by ladder score for a group.
@@ -1390,36 +1411,27 @@ class DatabaseManager:
         return await self.delete_player(group_id, row[0])
 
     async def rename_player_by_name(self, group_id: str, old_name: str, new_name: str) -> tuple[bool, str]:
-        """Rename a player. Returns (success, message).
-
-        players.player_name 上并没有唯一约束，所以「先查重名、再 UPDATE」在并发下
-        会让两个改名请求同时通过检查、产生两个同名玩家（之后按名字查找的结果随机）。
-        这里把重名判断并进 UPDATE 语句本身，用 rowcount 判定是否真的改到了。
-        """
-        # Find player by old name
-        async with self._db.execute(
-            "SELECT player_id FROM players WHERE group_id = ? AND player_name = ?",
-            (group_id, old_name)
-        ) as cursor:
-            row = await cursor.fetchone()
-        if not row:
-            return False, f"在本宇宙未寻找到（{old_name}）"
-
-        # 改名与去重在同一条语句里完成：目标名已被占用时 EXISTS 为真，UPDATE 不命中任何行
-        cursor = await self._db.execute(
-            "UPDATE players SET player_name = ?, updated_at = CURRENT_TIMESTAMP "
-            "WHERE group_id = ? AND player_id = ? "
-            "AND NOT EXISTS ("
-            "  SELECT 1 FROM players p2 "
-            "  WHERE p2.group_id = ? AND p2.player_name = ? AND p2.player_id <> ?"
-            ")",
-            (new_name, group_id, row[0], group_id, new_name, row[0])
-        )
-        if cursor.rowcount <= 0:
-            await self._db.rollback()
-            return False, f"玩家名 {new_name} 已存在。"
-        await self._db.commit()
-        return True, f"已将玩家 {old_name} 改名为 {new_name}。"
+        async with self.transaction():
+            if self.identity_blocked(group_id):
+                return False, '群内身份冲突，请先修复。'
+            player = await self.get_player_by_name(group_id, old_name)
+            if not player:
+                return False, f'在本宇宙未寻找到（{old_name}）'
+            if old_name != new_name and await self.get_player_by_name(group_id, new_name):
+                return False, f'玩家名 {new_name} 已存在。'
+            params = (new_name, group_id, player.player_id)
+            await self._db.execute('UPDATE players SET player_name=?, updated_at=CURRENT_TIMESTAMP '
+                                   'WHERE group_id=? AND player_id=?', params)
+            for role in ('sender', 'receiver'):
+                await self._db.execute(f'UPDATE pending_gifts SET {role}_name=? '
+                                       f'WHERE group_id=? AND {role}_id=?', params)
+            active = '(status=? OR (status=? AND expire_at>?))'
+            args = (*params, WISH_RECRUITING, WISH_DEPARTED, _utc_now_stamp())
+            await self._db.execute('UPDATE wish_teams SET leader_name=? WHERE group_id=? '
+                                   f'AND leader_id=? AND {active}', args)
+            await self._db.execute('UPDATE wish_team_members SET player_name=? WHERE group_id=? '
+                                   f'AND player_id=? AND team_id IN (SELECT id FROM wish_teams WHERE {active})', args)
+            return True, f'已将玩家 {old_name} 改名为 {new_name}。'
 
     async def reset_all_scores(self, group_id: str, initial_ladder: int = 1000, initial_pilgrimage: int = 100) -> int:
         """Reset all players' scores to initial values. Returns number of players reset."""
@@ -2104,9 +2116,9 @@ class DatabaseManager:
         try:
             await self._db.execute(
                 "INSERT INTO pending_gifts "
-                "(group_id, receiver_id, sender_id, sender_name, receiver_name, items_json) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (group_id, receiver_id, sender_id, sender_name, receiver_name, items_json)
+                "(group_id, receiver_id, sender_id, sender_name, receiver_name, items_json, gift_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (group_id, receiver_id, sender_id, sender_name, receiver_name, items_json, secrets.token_hex(16))
             )
             if commit:
                 await self.commit()
@@ -2119,7 +2131,7 @@ class DatabaseManager:
     async def get_pending_gift(self, group_id: str, receiver_id: str) -> Optional[dict]:
         """获取待处理赠送记录。返回 dict（含 created_at）或 None。"""
         async with self._db.execute(
-            "SELECT sender_id, sender_name, receiver_name, items_json, created_at FROM pending_gifts "
+            "SELECT sender_id, sender_name, receiver_name, items_json, created_at, gift_id FROM pending_gifts "
             "WHERE group_id = ? AND receiver_id = ?",
             (group_id, receiver_id)
         ) as cursor:
@@ -2133,6 +2145,7 @@ class DatabaseManager:
                 "receiver_name": row[2],
                 "items": json.loads(row[3]),
                 "created_at": row[4],
+                "gift_id": row[5],
             }
 
     async def delete_pending_gift(self, group_id: str, receiver_id: str) -> bool:
