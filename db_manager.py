@@ -2148,21 +2148,20 @@ class DatabaseManager:
                 "gift_id": row[5],
             }
 
-    async def delete_pending_gift(self, group_id: str, receiver_id: str) -> bool:
-        """删除待处理赠送记录。返回是否真的删到了（并发下以此"认领"，只有一方能成功）。"""
+    async def delete_pending_gift(self, group_id: str, receiver_id: str, gift_id: str) -> bool:
         cursor = await self._db.execute(
-            "DELETE FROM pending_gifts WHERE group_id = ? AND receiver_id = ?",
-            (group_id, receiver_id)
+            "DELETE FROM pending_gifts WHERE group_id=? AND receiver_id=? AND gift_id=?",
+            (group_id, receiver_id, gift_id),
         )
         await self.commit()
         return cursor.rowcount > 0
 
-    async def get_expired_pending_gifts(self, max_age_seconds: int = 240) -> list:
+    async def get_expired_pending_gifts(self, max_age_seconds: int = constants.GIFT_TIMEOUT_SECONDS) -> list:
         """获取所有超过 max_age_seconds 秒的待处理赠送记录。"""
         from datetime import datetime, timezone, timedelta
         cutoff = (datetime.now(timezone.utc) - timedelta(seconds=max_age_seconds)).strftime("%Y-%m-%d %H:%M:%S")
         async with self._db.execute(
-            "SELECT group_id, receiver_id, sender_id, sender_name, receiver_name, items_json "
+            "SELECT group_id, receiver_id, sender_id, sender_name, receiver_name, items_json, gift_id "
             "FROM pending_gifts WHERE created_at <= ?",
             (cutoff,)
         ) as cursor:
@@ -2177,6 +2176,7 @@ class DatabaseManager:
                     "sender_name": row[3],
                     "receiver_name": row[4],
                     "items": json.loads(row[5]),
+                    "gift_id": row[6],
                 })
             return result
 
@@ -2395,9 +2395,9 @@ class DatabaseManager:
         ) as cursor:
             return await cursor.fetchone() is not None
 
-    async def count_gift_accepts_today(self, group_id: str, receiver_id: str) -> int:
+    async def count_gift_accepts_today(self, group_id: str, receiver_id: str, *, day=None) -> int:
         """统计玩家今日已接受道具次数。"""
-        today = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+        today = day or datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
         async with self._db.execute(
             "SELECT COUNT(*) FROM gift_daily_accepts WHERE group_id=? AND receiver_id=? AND accept_date=?",
             (group_id, receiver_id, today)
@@ -2405,9 +2405,9 @@ class DatabaseManager:
             row = await cursor.fetchone()
             return row[0] if row else 0
 
-    async def record_gift_accept(self, group_id: str, receiver_id: str) -> bool:
+    async def record_gift_accept(self, group_id: str, receiver_id: str, *, day=None) -> bool:
         """记录道具接受。返回 True 表示成功记录。"""
-        today = datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
+        today = day or datetime.now(BEIJING_TZ).strftime("%Y-%m-%d")
         try:
             await self._db.execute(
                 "INSERT INTO gift_daily_accepts (group_id, receiver_id, accept_date) VALUES (?, ?, ?)",

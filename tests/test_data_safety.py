@@ -76,6 +76,16 @@ async def test_cross_group_commit_after_failure(db_manager, monkeypatch):
     assert not await db.get_player_items('100', p.player_id)
 
 
+async def test_gift_failure_preserves_pending(db_manager, monkeypatch):
+    db = db_manager
+    await db.upsert_player('100', '101', 'A')
+    await db.upsert_player('100', '102', 'B')
+    await db.save_pending_gift('100', '102', '101', 'A', 'B', '{"item_name":"Gem","quantity":1}')
+    monkeypatch.setattr(db, 'add_item_capped', AsyncMock(side_effect=RuntimeError))
+    assert await LadderService(db).cleanup_expired_gifts(0) == 0
+    assert await db.get_pending_gift('100', '102')
+
+
 async def test_gate_read_only(stubbed_astrbot, db_manager):
     from astrbot_plugin_faith_ladder.main import FaithLadderPlugin, Context
     plugin = FaithLadderPlugin(Context(), {})
@@ -100,6 +110,53 @@ async def test_non_group(stubbed_astrbot):
                               is_private_chat=lambda: True, unified_msg_origin='private')
     assert await plugin._gate(private, 'query') == (True, None)
     assert not plugin._group_umos
+
+
+async def seed_gift(db):
+    await register(db, 'A', '101')
+    await register(db, 'B', '102')
+    await db.update_faith_points('100', '101', 100)
+    await db.add_item('100', '101', 'Gem', 2, grade='C')
+    svc = LadderService(db)
+    assert (await svc.send_gift('100', '101', 'A', '102', 'B', 'Gem', 1)).ok
+    return svc.gifts, (await db.get_pending_gift('100', '102'))['gift_id']
+
+
+async def test_settle_once_and_stale_claim(db_manager):
+    db = db_manager
+    gifts, gid = await seed_gift(db)
+    assert (await db.rename_player_by_name('100', 'A', 'New'))[0]
+    assert (await db.get_pending_gift('100', '102'))['sender_name'] == 'New'
+    results = await asyncio.gather(*(
+        gifts.settle('100', '102', gid, action, max_age_seconds=0)
+        for action in ['accept', 'reject', 'timeout']
+    ))
+    assert sorted(code for code, _ in results) == ['stale', 'stale', 'timeout']
+    assert (await db.get_player_items('100', '101'))[0]['quantity'] == 2
+    assert (await db.get_player('100', '101')).faith_points == 90
+    assert (await gifts.send_gift('100', '101', 'New', '102', 'B', 'Gem', 1)).ok
+    assert (await gifts.settle('100', '102', gid, 'reject'))[0] == 'stale'
+    new = (await db.get_pending_gift('100', '102'))['gift_id']
+    assert new != gid
+    assert (await gifts.settle('100', '102', new, 'accept'))[0] == 'accept'
+    assert await db.count_gift_accepts_today('100', '102') == 1
+    assert (await db.get_player_items('100', '102'))[0]['quantity'] == 1
+
+
+@pytest.mark.parametrize('failure', ['record_gift_accept', 'delete_pending_gift'])
+async def test_settlement_failure_retry(db_manager, failure, monkeypatch):
+    db = db_manager
+    gifts, gid = await seed_gift(db)
+    with monkeypatch.context() as mp:
+        mp.setattr(db, failure, AsyncMock(return_value=False))
+        with pytest.raises(RuntimeError):
+            await gifts.settle('100', '102', gid, 'accept')
+    await db.close()
+    await db.initialize()
+    assert not await db.get_player_items('100', '102')
+    assert not await db.count_gift_accepts_today('100', '102')
+    assert (await gifts.settle('100', '102', gid, 'accept'))[0] == 'accept'
+    assert (await db.get_player('100', '101')).faith_points == 90
 
 
 async def test_cancel_and_commit_failure(db_manager, monkeypatch):
